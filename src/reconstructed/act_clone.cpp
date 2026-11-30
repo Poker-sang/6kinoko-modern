@@ -2,7 +2,6 @@
 #include "kinoko/act_resource_records_io.hpp"
 #include "kinoko/act_clone.h"
 #include "kinoko/memory_access.hpp"
-#include "kinoko/act_key_records.hpp"
 #include "kinoko/act_layout_records.hpp"
 #include "kinoko/texture_store.h"
 #include "kinoko/act_runtime.h"
@@ -33,33 +32,6 @@ extern "C" KinokoActLayout* __fastcall kinoko_method_clone_c2d_layout(KinokoActL
     constexpr auto end=offsetof(Layout2DRecord,pivots_initialized)+sizeof(uint8_t);
     std::memcpy(result+begin,reinterpret_cast<const unsigned char*>(source)+begin,end-begin);
     return reinterpret_cast<KinokoActLayout*>(result);
-}
-
-// Original 4265E0 copies the string and dispatches the layout's clone virtual.
-// Trailing key padding is not assigned.
-extern "C" KinokoActKey* __fastcall kinoko_method_clone_act_key(KinokoActKey* source, void*) {
-    if (!source) return nullptr;
-    auto release=[](unsigned char* key) {
-        if (!key) return;
-        kinoko::legacy::StringView(KeyView(key).bytes(&KeyRecord::script_name)).destroy();
-        std::free(key);
-    };
-    std::unique_ptr<unsigned char,decltype(release)> result(
-        static_cast<unsigned char*>(std::calloc(1,sizeof(KeyRecord))),release);
-    if (!result) return nullptr;
-    const KeyView input(source), output(result.get());
-    output.set(&KeyRecord::methods,kinoko_act_host_symbols()->key_vtable);
-    output.view(&KeyRecord::script_name).set(&kinoko::legacy::StringRecord::capacity,uint32_t{15});
-    const kinoko::legacy::StringView input_name(input.bytes(&KeyRecord::script_name));
-    const kinoko::legacy::StringView output_name(output.bytes(&KeyRecord::script_name));
-    output_name.assign(input_name.data(),input_name.length());
-    if (output_name.length()!=input_name.length()) return nullptr;
-    if (auto* layout=input.get(&KeyRecord::layout)) {
-        auto* copy = LayoutMethods(layout).clone();
-        if (!copy) return nullptr; // Reject the key so layer/document cloning can unwind.
-        output.set(&KeyRecord::layout, copy);
-    }
-    return reinterpret_cast<KinokoActKey*>(result.release());
 }
 
 namespace {

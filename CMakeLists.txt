@@ -65,6 +65,7 @@ add_library(kinoko_native_methods STATIC
     src/reconstructed/act_array.cpp
     src/reconstructed/act_list.cpp
     src/reconstructed/act_clone.cpp
+    src/reconstructed/act_key_clone.cpp
     src/reconstructed/act_document_clone.cpp
     src/reconstructed/act_layer_clone.cpp
     src/reconstructed/actor_methods.cpp
@@ -821,8 +822,8 @@ target_include_directories(kinoko_pat_animation_contract PRIVATE include)
 target_link_libraries(kinoko_pat_animation_contract PRIVATE kinoko_native_methods)
 add_test(NAME pat_animation_contract COMMAND kinoko_pat_animation_contract)
 
-add_executable(kinoko_act_key_clone_contract tests/act_key_clone_contract.cpp)
-target_link_libraries(kinoko_act_key_clone_contract PRIVATE kinoko_native_methods kinoko_legacy_string)
+add_executable(kinoko_act_key_clone_contract tests/act_key_clone_contract.cpp src/reconstructed/act_key_clone.cpp)
+target_link_libraries(kinoko_act_key_clone_contract PRIVATE kinoko_legacy_string)
 add_test(NAME act_key_clone_contract COMMAND kinoko_act_key_clone_contract)
 
 add_executable(kinoko_collision_support_contract tests/collision_support_contract.cpp)

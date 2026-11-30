@@ -63,6 +63,7 @@ int32_t kinoko_texture_acquire(const char *name) {
 }
 int32_t kinoko_texture_release(int32_t handle) { if (handle==2) ++releases;return 1; }
 const void *kinoko_pat_frame_methods(void) { return nullptr; }
+void kinoko_trace(const char*) {}
 void kinoko_trace_i32(const char *,int32_t) {}
 void kinoko_trace_squirrel_name(const char *,int32_t) {}
 }
