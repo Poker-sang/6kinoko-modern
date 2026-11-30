@@ -46,3 +46,21 @@ The Windows Release builds in `paired-modern-x86-20261130-06` and `paired-modern
 The earlier `-04` build exposed fixture link dependencies. The [Windows jobs for the -05 source](https://github.com/Poker-sang/6kinoko-modern/actions/runs/46421180972) caught the PAT texture reference cleanup crossing a C ABI boundary. The final build uses explicit status returns. Build and CI logs are retained with their respective source revisions.
 
 All seven [CI jobs on the delivered source](https://github.com/Poker-sang/6kinoko-modern/actions/runs/46422761748) passed. Windows x86 and x64 each passed all 23 selected contracts. The Linux and universal macOS builds and packages also passed.
+
+## Batch 4 — event layers, text layout, input and startup
+
+The delivered modern game uses `df2284f90943a0659a34e38404ab101de439d6e0`. The paired rebuild game uses [`9d916739`](https://github.com/Poker-sang/6kinoko-rebuild/commit/9d916739d758ca8d6601dc00f17491c5a7a5c9b4).
+
+- `Actor.GetChipID` still queries every registered event layer. It stores the hit count in the actor only for its eight allocated slots. The collision contract queries the eighth and ninth layers and checks the adjacent bytes. Stage loading and drawing test the native list pointer directly on x64.
+- Text layout terminates when a glyph cannot fit on an empty atlas page. An outlined glyph that runs out of room retains zero extent so packing can retry it on the next row or page. Blank glyphs with a nonzero advance keep their spacing. Pending text is scanned once at character boundaries and appended to the displayed string in one operation. The paired review also found negative bearings that needed clipping in rebuild's GDI rasterizer.
+- Physical controller polling accepts the 32 button indices present in a controller sample. The input contract exercises indices 31, 32 and 255.
+- Both applications return a failure exit code when initialization fails, including a missing boot script. Modern checks the three required DAT indices before opening the window. Rebuild retains its loose-file startup path. VM selection and shutdown now use the same root and wrapper release code, and the Squirrel print callback matches the VM signature.
+- Modern records an aborted startup without finalizing a zero-frame recording. A playback desync returns a failed process status, and the failed TAS state survives shutdown. Mailbox and snapshot publication rename the completed temporary file directly. Live and exported recordings share one footer writer.
+
+The source review followed actor allocation and retirement, stage and scene transitions, map queues, the ACT and script bindings, resource and save I/O, input, fonts, texture uploads, audio streaming, window shutdown, and modern replay, TAS, mod loading and packaging. The stock stage and world-map transitions clear borrowed map render entries before the next draw. No additional ordinary-path defect was confirmed there.
+
+Windows x86 compiled the game and 103 contract executables in `paired-modern-x86-20261130-08`. Windows x64 compiled the game and six affected contracts in `paired-modern-x64-20261130-08`. Both runtime directories contain fonts, shaders and all three DAT files verified by SHA256. The first modern builds (`-07`) exposed a missing declaration in the new atlas fixture. Their logs and binaries are retained. The local work covered compilation and staging. Gameplay remains user-owned.
+
+The modern CI run passed all seven jobs. Windows x86 and x64 each passed all 25 selected compatibility tests. The Linux and universal macOS game builds and packages passed, as did all three portable builds. GitHub cancelled the first standalone macOS job before runner assignment due to hosted runner capacity. Retrying that job on the same commit succeeded. Both attempts' logs and the runner annotation are saved in the x64 build tree. [Modern CI](https://github.com/Poker-sang/6kinoko-modern/actions/runs/46434883204)
+
+Rebuild passed all 54 selected Windows x86 tests. The source snapshot and migration preflight also succeeded. [Rebuild Windows CI](https://github.com/Poker-sang/6kinoko-rebuild/actions/runs/46434528028)
