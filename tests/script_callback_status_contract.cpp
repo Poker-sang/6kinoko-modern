@@ -9,6 +9,8 @@
 namespace {
 SQInteger top = 7;
 int32_t call_result = 0;
+struct CallbackError {};
+bool throw_on_call = false;
 int destroyed = 0;
 std::array<HSQOBJECT, 3> pushed{};
 unsigned push_count = 0;
@@ -20,6 +22,7 @@ void sq_settop(HSQUIRRELVM, SQInteger value) { top = value; }
 void sq_pushobject(HSQUIRRELVM, HSQOBJECT value) { pushed[push_count++] = value; ++top; }
 void sq_pop(HSQUIRRELVM, SQInteger count) { top -= count; }
 int32_t kinoko_sq_call(SQVM*, int32_t count, int32_t result, int32_t) {
+    if (throw_on_call) throw CallbackError{};
     top -= count;
     if (call_result >= 0 && result) ++top;
     return call_result;
@@ -67,5 +70,17 @@ int main() {
     CHECK(kinoko_script_callback_invoke(nullptr) < 0);
     KinokoScriptCallback empty{};
     CHECK(kinoko_script_callback_invoke(&empty) < 0);
+    KinokoScriptCallback callback{};
+    callback.vm = reinterpret_cast<SQVM*>(uintptr_t{1});
+    KinokoOwnedObjectWords argument{nullptr, OT_INTEGER, 42};
+    const auto before = destroyed;
+    throw_on_call = true;
+    push_count = 0;
+    try {
+        kinoko_script_callback_invoke_owned(&callback, &argument, argument.type, argument.value);
+        CHECK(false);
+    } catch (const CallbackError&) {
+        CHECK(destroyed == before + 1 && argument.value == 0);
+    }
     return 0;
 }

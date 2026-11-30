@@ -166,7 +166,7 @@ if(WIN32)
     add_library(kinoko_diagnostics STATIC src/platform/diagnostics.cpp)
 else()
     add_library(kinoko_diagnostics STATIC src/platform/portable_diagnostics.cpp)
-    target_link_libraries(kinoko_diagnostics PUBLIC kinoko_platform)
+    target_link_libraries(kinoko_diagnostics PUBLIC kinoko_platform kinoko_runtime_services)
 endif()
 target_include_directories(kinoko_diagnostics PUBLIC include)
 target_compile_definitions(kinoko_diagnostics PRIVATE _CRT_SECURE_NO_WARNINGS
@@ -661,6 +661,11 @@ set_source_files_properties(src/reconstructed/scene_operations.cpp PROPERTIES CO
 
 set_source_files_properties(
     src/squirrel/game_script_api.cpp
+    src/squirrel/actor_initialization.cpp
+    src/squirrel/script_callback_invocation.cpp
+    src/squirrel/squirrel_source_runtime.cpp
+    tests/actor_initialization_contract.cpp
+    tests/script_callback_status_contract.cpp
     src/reconstructed/act_document_io.cpp
     src/reconstructed/stage_runtime.cpp
     src/reconstructed/act_source.cpp

@@ -40,6 +40,9 @@ public:
         if (!actor_)
             return 0;
         view_.set(&ActorRecord::priority, priority);
+        // CreateActor registers the final priority after its Init callback.
+        if (!view_.get(&ActorRecord::priority_entry))
+            return 1;
         return kinoko_actor_manager_reindex(kinoko_game_objects()->actors, actor_);
     }
 

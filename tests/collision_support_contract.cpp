@@ -176,6 +176,13 @@ int main() {
     CHECK(events.last_id == 7 && bytes == after_eighth);
     CHECK(kinoko_collision_event_at_actor(manager, subject, UINT32_MAX) == 0);
     CHECK(events.last_id == -1 && bytes == after_eighth);
+    // Stock vector layers can be registered with no placements and sentinel extents.
+    fixture.maps[7].placements = {};
+    fixture.maps[7].max_chip_width = fixture.maps[7].max_chip_height = INT32_MIN;
+    events.last_id = 7;
+    CHECK(kinoko_collision_event_at_actor(manager, subject, 7) == 0);
+    std::memcpy(&eighth_count, view.bytes(&ActorRecord::chip_cache_storage) + 7 * sizeof(int32_t), sizeof(eighth_count));
+    CHECK(events.last_id == -1 && eighth_count == 0);
     kinoko_map_containers_destroy(manager);
     std::puts("PASS: visible map support ownership, actor hits, and collision and event layers beyond eight");
 }

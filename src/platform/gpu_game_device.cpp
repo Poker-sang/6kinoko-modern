@@ -2,6 +2,7 @@
 #include "kinoko/gpu_renderer.hpp"
 #include "kinoko/tas_bridge.hpp"
 #include "kinoko/platform.hpp"
+#include "kinoko/runtime_paths.h"
 #include "kinoko/matrix_math.hpp"
 #include "kinoko/com_owner.hpp"
 #include <SDL3/SDL.h>
@@ -10,8 +11,6 @@
 #include <cstring>
 #include <deque>
 #include <condition_variable>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -21,12 +20,6 @@ namespace {
 constexpr size_t fast_render_queue_limit=4;
 std::mutex errors_mutex;std::string error;Device* active=nullptr;
 kinoko::graphics::Result bad(const char* message){std::lock_guard<std::mutex> lock(errors_mutex);if(error.empty())error=message;return kinoko::graphics::error_invalidcall;}
-std::vector<char> shader(const char* filename){
-    const auto* base=SDL_GetBasePath();if(!base)throw std::runtime_error(SDL_GetError());
-    std::ifstream file(std::string(base)+"shaders/"+filename,std::ios::binary);
-    if(!file)throw std::runtime_error(std::string("Missing staged GPU shader: ")+filename);
-    return {std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>()};
-}
 std::atomic<uint64_t> sequence{1};
 using Pixels=std::vector<uint8_t>;
 }
@@ -77,7 +70,8 @@ struct Device::State {
 #else
         constexpr auto encoding=gpu::ShaderEncoding::spirv;const char* extension="spv";const char* entry="main";
 #endif
-        const auto vs=shader((std::string("sprite.vert.")+extension).c_str()),fs=shader((std::string("sprite.frag.")+extension).c_str());
+        const auto vs = runtime::read_staged_file(std::string("shaders/sprite.vert.") + extension);
+        const auto fs = runtime::read_staged_file(std::string("shaders/sprite.frag.") + extension);
         renderer=std::make_unique<gpu::Renderer>(platform::host().window(),encoding,gpu::ShaderCode{vs.data(),vs.size(),entry},gpu::ShaderCode{fs.data(),fs.size(),entry});
         auto screen=std::make_shared<Image>(x,y,kinoko::graphics::format_a8r8g8b8,true);screen->id=0;
         back=new Surface(screen);depth=new Surface(screen);target=back;target->AddRef();

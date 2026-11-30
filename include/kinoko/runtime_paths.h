@@ -7,4 +7,11 @@ extern "C" {
 int kinoko_use_executable_directory(void);
 #ifdef __cplusplus
 }
+
+#include <filesystem>
+#include <vector>
+namespace kinoko::runtime {
+std::filesystem::path executable_directory(const char* sdl_base_path);
+std::vector<unsigned char> read_staged_file(const std::filesystem::path& relative);
+}
 #endif

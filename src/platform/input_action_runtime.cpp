@@ -4,6 +4,7 @@
 #include "kinoko/platform.hpp"
 #include "kinoko/replay_runtime.hpp"
 #include "kinoko/runtime_options.hpp"
+#include "kinoko/runtime_paths.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <string>
@@ -16,9 +17,10 @@ int key_scan(const std::string& name) {
 const kinoko::input::Bindings& bindings() {
     static const auto value=[] {
         auto result=kinoko::input::classic_bindings();
-        const char* base=SDL_GetBasePath();
-        if(!base)return result;
-        const std::string path=kinoko::runtime::options().save_dir.empty() ? std::string(base)+"input-actions.cfg" : kinoko::runtime::save_path("input-actions.cfg");
+        auto directory = kinoko::runtime::options().save_dir;
+        if (directory.empty()) directory = kinoko::runtime::executable_directory(SDL_GetBasePath());
+        if (directory.empty()) return result;
+        const auto path = (directory / "input-actions.cfg").u8string();
         SDL_PathInfo info{};
         if(!SDL_GetPathInfo(path.c_str(),&info))return result;
         size_t size=0;void* bytes=SDL_LoadFile(path.c_str(),&size);

@@ -7,6 +7,10 @@ namespace {
 using namespace kinoko::script;
 using namespace kinoko::script::binding;
 using CallbackView=kinoko::native::RecordView<KinokoScriptCallback>;
+struct CallbackArgument {
+    KinokoOwnedObjectWords* value;
+    ~CallbackArgument() { kinoko_sqplus_object_destroy(value); }
+};
 }
 // Shared invocation has no dependency on the game Actor class or bootstrap.
 extern "C" int32_t kinoko_script_callback_invoke(KinokoScriptCallback *callback) {
@@ -29,7 +33,9 @@ extern "C" int32_t kinoko_script_callback_invoke(KinokoScriptCallback *callback)
     return result;
 }
 extern "C" int32_t kinoko_script_callback_invoke_owned(KinokoScriptCallback *callback,KinokoOwnedObjectWords *argument,int32_t type,intptr_t data) {
-    if (!callback || !argument) return -1;
+    if (!argument) return -1;
+    CallbackArgument owner{argument};
+    if (!callback) return -1;
     const CallbackView view(callback);
     auto *vm=view.get(&KinokoScriptCallback::vm);
     if (!vm) return -1;
@@ -38,7 +44,5 @@ extern "C" int32_t kinoko_script_callback_invoke_owned(KinokoScriptCallback *cal
     sq_pushobject(vm,borrowed_value(type,data));
     const auto result=kinoko_sq_call(vm, 2, SQTrue, SQTrue);
     if (SQ_SUCCEEDED(result)) sq_pop(vm,2);
-    // Preserve failed-call stack contents and the current-VM release boundary.
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(argument)));
     return result;
 }

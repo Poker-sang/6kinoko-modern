@@ -1,4 +1,6 @@
 #include "kinoko/runtime_paths.h"
+#include "retained_fixture.hpp"
+#include <fstream>
 #include <SDL3/SDL_filesystem.h>
 #include <filesystem>
 #include "kinoko/critical_section.h"
@@ -10,12 +12,24 @@
 using namespace kinoko::runtime;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"failed: %s\n",#x); return 1; } } while(0)
 int main() {
-    const auto previous_directory=std::filesystem::current_path();
-    const bool directory_ready=kinoko_use_executable_directory()!=0;
-    const bool directory_matches=directory_ready && std::filesystem::equivalent(
-        std::filesystem::current_path(),std::filesystem::u8path(SDL_GetBasePath()));
-    std::filesystem::current_path(previous_directory);
-    CHECK(directory_matches);
+    namespace fs = std::filesystem;
+    const auto previous_directory = fs::current_path();
+    const auto base = executable_directory(SDL_GetBasePath());
+    CHECK(kinoko_use_executable_directory() && fs::equivalent(fs::current_path(), base));
+    CHECK(executable_directory("Game.app/Contents/Resources/") == fs::path("Game.app/Contents/MacOS"));
+    CHECK(executable_directory("Game/Contents/Resources/") == fs::path("Game/Contents/Resources"));
+    const auto fixture = retained_fixture("staged-assets");
+    const auto filename = fixture / fs::u8path(u8"\u30ad\u30ce\u30b3\U0001f344.bin");
+    const unsigned char expected[]{0, 0x80, 0xff};
+    {
+        std::ofstream out(filename, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(expected), sizeof(expected));
+        CHECK(out.good());
+    }
+    fs::current_path(fixture);
+    CHECK(read_staged_file(fs::relative(filename, base)) ==
+        std::vector<unsigned char>(std::begin(expected), std::end(expected)));
+    fs::current_path(previous_directory);
 
     struct GuardedLock { uint32_t before; KinokoCriticalSection lock; uint32_t after; } storage{0xaabbccdd,{},0x12345678};
     auto* owned=kinoko_critical_section_construct(&storage.lock);

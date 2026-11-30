@@ -118,6 +118,9 @@ int main() {
     CHECK(kinoko_actor_set_chip_bound_type(pointer<KinokoActor>(actor_address), nullptr, 0xffff) == 0xffff);
     CHECK(kinoko_actor_get_chip_id(pointer<KinokoActor>(actor_address), nullptr, 2) == 17);
     CHECK(queried_actor == pointer<KinokoActor>(actor_address) && chip_layer == 2);
+    CHECK(kinoko_actor_reset_priority_method(pointer<KinokoActor>(actor_address), nullptr, 31) == 1);
+    CHECK(actor.get(&ActorRecord::priority) == 31 && priority_updates == 0);
+    actor.set(&ActorRecord::priority_entry, static_cast<void*>(&global_manager));
     CHECK(kinoko_actor_reset_priority(pointer<KinokoActor>(actor_address), 42) == actor_address && priority_updates == 1);
     CHECK(actor.get(&ActorRecord::priority) == 42);
     CHECK(kinoko_actor_release(pointer<KinokoActor>(actor_address), nullptr) == 1);

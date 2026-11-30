@@ -12,7 +12,7 @@ int main() {
     // Device handoff follows legacy counter, never synthesizes a fresh press.
     sample.buttons[3]=4;advance(bindings,sample,frame);CHECK(frame.held[Attack]==4);
     std::string error;
-    CHECK(parse_bindings("version=1\nattack=scan:46,pad:7\nconfirm=none\n",bindings,error,nullptr));
+    CHECK(parse_bindings("\xEF\xBB\xBFversion=1\r\nattack=scan:46,pad:7\nconfirm=none\n",bindings,error,nullptr));
     sample.keys[46]=true;frame={};advance(bindings,sample,frame);
     CHECK(frame.held[Attack]==1 && frame.held[Run]==4 && frame.held[Confirm]==0 && frame.held[Jump]==2);
     sample.keys[46]=false;sample.pad[7]=true;advance(bindings,sample,frame);

@@ -7,6 +7,7 @@
 #include "kinoko/memory_access.hpp"
 #include "kinoko/native_buffer.h"
 #include <cstring>
+#include <algorithm>
 
 namespace {
 using namespace kinoko::collision;
@@ -83,8 +84,9 @@ extern "C" int32_t kinoko_collision_event_at_actor(KinokoMapManager *manager, Ki
     const ActorView receiver(actor);
     const int32_t x = static_cast<int32_t>(receiver.get(&ActorRecord::x));
     const int32_t y = static_cast<int32_t>(receiver.get(&ActorRecord::y));
-    const int32_t width = map.get(&LayoutRecord::max_chip_width);
-    const int32_t height = map.get(&LayoutRecord::max_chip_height);
+    // Empty stock event layers store INT32_MIN for both extents.
+    const int32_t width = (std::max)(int32_t{0}, map.get(&LayoutRecord::max_chip_width));
+    const int32_t height = (std::max)(int32_t{0}, map.get(&LayoutRecord::max_chip_height));
     PointHits scratch;
     int32_t cached = 0, count = 0;
     if (!kinoko_map_collision_query(scratch.state(), layout, &cached,

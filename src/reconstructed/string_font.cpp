@@ -4,7 +4,7 @@
 #include "kinoko/texture_store.h"
 #include "kinoko/com_owner.hpp"
 #include "kinoko/runtime_util.hpp"
-#include <SDL3/SDL.h>
+#include "kinoko/runtime_paths.h"
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -25,17 +25,10 @@ struct GraphicsLock {
     ~GraphicsLock() { kinoko_graphics_lock.native->unlock(); }
 };
 struct FontData {
-    std::vector<unsigned char> bytes;
+    std::vector<unsigned char> bytes = kinoko::runtime::read_staged_file("fonts/NotoSansCJKjp-Regular.otf");
     stbtt_fontinfo font{};
     FontData() {
-        const char* base=SDL_GetBasePath();
-        if(!base)throw std::runtime_error(SDL_GetError());
-        const auto path=std::string(base)+"fonts/NotoSansCJKjp-Regular.otf";
-        size_t size=0;void* loaded=SDL_LoadFile(path.c_str(),&size);
-        if(!loaded)throw std::runtime_error("Missing staged font: "+path);
-        bytes.assign(static_cast<unsigned char*>(loaded),static_cast<unsigned char*>(loaded)+size);
-        SDL_free(loaded);
-        if(!stbtt_InitFont(&font,bytes.data(),0))throw std::runtime_error("Invalid staged font: "+path);
+        if(!stbtt_InitFont(&font,bytes.data(),0))throw std::runtime_error("Invalid staged font: NotoSansCJKjp-Regular.otf");
     }
 };
 const stbtt_fontinfo& font(){static const FontData data;return data.font;}

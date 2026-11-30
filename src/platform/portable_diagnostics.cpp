@@ -1,5 +1,6 @@
 #include "kinoko/diagnostics.h"
 #include "kinoko/diagnostics_filter.hpp"
+#include "kinoko/runtime_paths.h"
 #include <SDL3/SDL.h>
 #include <cstdio>
 #include <cstring>
@@ -14,8 +15,8 @@ extern "C" void kinoko_diagnostics_initialize() {
     filter=requested_filter && std::strcmp(requested_filter,"star")==0
         ? kinoko::diagnostics::TraceFilter::star : kinoko::diagnostics::TraceFilter::all;
     if(enabled && std::strcmp(enabled,"1")==0) {
-        const char* base=SDL_GetBasePath();
-        if(base)file=std::fopen((std::string(base)+"kinoko-trace.log").c_str(),"ab");
+        const auto directory = kinoko::runtime::executable_directory(SDL_GetBasePath());
+        if (!directory.empty()) file = std::fopen((directory / "kinoko-trace.log").c_str(), "ab");
     }
 }
 extern "C" void kinoko_diagnostics_shutdown(){std::lock_guard<std::mutex> lock(mutex);if(file)std::fclose(file);file=nullptr;}

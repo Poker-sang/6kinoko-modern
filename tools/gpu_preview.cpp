@@ -1,19 +1,12 @@
 #include "kinoko/gpu_renderer.hpp"
+#include "kinoko/runtime_paths.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
 namespace {
-std::vector<char> shader(const char* name) {
-    const char* base=SDL_GetBasePath();if(!base)throw std::runtime_error(SDL_GetError());
-    std::ifstream file(std::string(base)+"shaders/"+name,std::ios::binary);
-    if(!file)throw std::runtime_error(std::string("Cannot load staged shader: ")+name);
-    return {std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>()};
-}
 kinoko::gpu::Draw quad(kinoko::gpu::TextureId texture,float x,float y,float w,float h,uint32_t color=0xffffffffu) {
     kinoko::gpu::Draw d;d.texture=texture;
     d.vertices={{{x-.5f,y-.5f,.5f,1,color,0,0},{x+w-.5f,y-.5f,.5f,1,color,1,0},
@@ -27,7 +20,8 @@ int main(int,char**) {
     if(!window) {std::cerr<<SDL_GetError();SDL_Quit();return 1;}
     int result=0;
     try {
-        const auto vs=shader("sprite.vert.dxbc"),fs=shader("sprite.frag.dxbc");
+        const auto vs = kinoko::runtime::read_staged_file("shaders/sprite.vert.dxbc");
+        const auto fs = kinoko::runtime::read_staged_file("shaders/sprite.frag.dxbc");
         kinoko::gpu::Renderer renderer(window,kinoko::gpu::ShaderEncoding::dxbc,{vs.data(),vs.size()},{fs.data(),fs.size()});
         std::cout<<"GPU driver: "<<renderer.driver()<<std::endl;
         std::vector<uint8_t> pixels(32*32*4);

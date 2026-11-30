@@ -24,8 +24,8 @@ SQInteger write_bytecode(SQUserPointer context, SQUserPointer data, SQInteger si
 void compiler_error(HSQUIRRELVM, const SQChar *error, const SQChar *source,
                     SQInteger line, SQInteger column) {
     char message[1024];
-    std::snprintf(message, sizeof(message), "stagevm:compile-error %s:%d:%d %s",
-                  source, line, column, error);
+    std::snprintf(message, sizeof(message), "stagevm:compile-error %s:%lld:%lld %s",
+                  source, static_cast<long long>(line), static_cast<long long>(column), error);
     kinoko_trace(message);
 }
 }

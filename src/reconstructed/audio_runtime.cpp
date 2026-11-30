@@ -67,7 +67,6 @@ struct BgmTrack {
     }
     kinoko::memory::Allocation<unsigned char> encoded_data;
     kinoko::memory::Allocation<short> decoded_samples;
-    kinoko::memory::Allocation<short> decode_scratch;
     std::unique_ptr<VorbisDecoder> decoder;
     OutputBufferPtr buffer;
     uint32_t buffer_bytes = 0;
@@ -174,11 +173,6 @@ static uint32_t kinoko_bgm_read_u32(const unsigned char *bytes);
 static int kinoko_bgm_read_loop_points(const char *path,
                                        uint32_t *loop_start,
                                        uint32_t *loop_end);
-static int kinoko_decode_bgm(const char *path,
-                             short **samples,
-                             uint32_t *sample_bytes,
-                             uint32_t *sample_rate,
-                             uint16_t *channels);
 static int kinoko_fill_output_buffer(OutputBuffer *buffer,
                                      const void *samples,
                                      uint32_t sample_bytes);
@@ -416,86 +410,6 @@ static int kinoko_bgm_read_loop_points(const char *path,
     return *loop_end > *loop_start;
 }
 
-static int kinoko_decode_bgm(const char *path,
-                             short **samples,
-                             uint32_t *sample_bytes,
-                             uint32_t *sample_rate,
-                             uint16_t *channels)
-{
-    unsigned char *encoded = NULL;
-    uint32_t encoded_size = 0;
-    std::unique_ptr<VorbisDecoder> decoder;
-    VorbisDecoder::Format info;
-    unsigned int frame_count;
-    size_t short_count;
-    short *decoded = NULL;
-    int error = 0;
-    int frame_cursor = 0;
-    int frame_total;
-
-    if (samples == NULL || sample_bytes == NULL || sample_rate == NULL ||
-        channels == NULL)
-        return 0;
-    *samples = NULL;
-    *sample_bytes = 0;
-    *sample_rate = 0;
-    *channels = 0;
-    if (!kinoko_read_asset_bytes(path, &encoded, &encoded_size))
-        return 0;
-
-    decoder = VorbisDecoder::open(encoded, encoded_size, error);
-    if (decoder == NULL) {
-        free(encoded);
-        kinoko_trace_i32("audio:vorbis-open-error", error);
-        return 0;
-    }
-    info = decoder->format();
-    frame_count = static_cast<unsigned int>(decoder->frame_count());
-    if (info.channels <= 0 || info.channels > 8 || info.sample_rate == 0 ||
-        frame_count == 0) {
-        decoder.reset();
-        free(encoded);
-        return 0;
-    }
-
-    short_count = (size_t)frame_count * (size_t)info.channels;
-    if (short_count > (size_t)0x7fffffff ||
-        short_count > (size_t)0xffffffffu / sizeof(short)) {
-        decoder.reset();
-        free(encoded);
-        return 0;
-    }
-    decoded = (short *)malloc(short_count * sizeof(short));
-    if (decoded == NULL) {
-        decoder.reset();
-        free(encoded);
-        return 0;
-    }
-
-    frame_total = (int)frame_count;
-    while (frame_cursor < frame_total) {
-        int remaining_frames = frame_total - frame_cursor;
-        int got = decoder->read_frames(decoded +
-            (size_t)frame_cursor * (size_t)info.channels, remaining_frames);
-        if (got <= 0)
-            break;
-        frame_cursor += got;
-    }
-    decoder.reset();
-    free(encoded);
-    if (frame_cursor <= 0) {
-        free(decoded);
-        return 0;
-    }
-
-    *samples = decoded;
-    *sample_bytes = (uint32_t)((size_t)frame_cursor *
-                            (size_t)info.channels * sizeof(short));
-    *sample_rate = info.sample_rate;
-    *channels = (uint16_t)info.channels;
-    return 1;
-}
-
 static int kinoko_fill_output_buffer(OutputBuffer* buffer,const void* samples,uint32_t bytes) {
     return buffer && samples && bytes && buffer->write(0,samples,bytes);
 }
@@ -534,7 +448,7 @@ static void kinoko_bgm_release_state(BgmTrack* track) {
     if (!track) return;
     if (track->buffer) { track->buffer->stop(); track->buffer.reset(); }
     track->decoder.reset(); // decoder borrows encoded_data
-    track->encoded_data.reset();track->decoded_samples.reset();track->decode_scratch.reset();
+    track->encoded_data.reset();track->decoded_samples.reset();
     *track=BgmTrack{};
 }
 
@@ -661,11 +575,7 @@ static int kinoko_bgm_fill_chunk(BgmTrack *track, uint32_t bytes)
     if (track == NULL || track->decoded_samples.get() == NULL || bytes == 0 ||
         bytes > RETDEC_BGM_CHUNK_BYTES)
         return 0;
-    if (!kinoko_bgm_check_guard(track->decode_scratch.get(),
-                                (RETDEC_BGM_CHUNK_BYTES / sizeof(short)) *
-                                RETDEC_BGM_MAX_CHANNELS * sizeof(short)) ||
-        !kinoko_bgm_check_guard(track->decoded_samples.get(),
-                                RETDEC_BGM_CHUNK_BYTES)) {
+    if (!kinoko_bgm_check_guard(track->decoded_samples.get(), RETDEC_BGM_CHUNK_BYTES)) {
         kinoko_trace("bgm:decode-guard-before-failed");
         return 0;
     }
@@ -674,11 +584,7 @@ static int kinoko_bgm_fill_chunk(BgmTrack *track, uint32_t bytes)
     if (decoded < bytes)
         memset((unsigned char *)track->decoded_samples.get() + decoded, 0,
                bytes - decoded);
-    if (!kinoko_bgm_check_guard(track->decode_scratch.get(),
-                                (RETDEC_BGM_CHUNK_BYTES / sizeof(short)) *
-                                RETDEC_BGM_MAX_CHANNELS * sizeof(short)) ||
-        !kinoko_bgm_check_guard(track->decoded_samples.get(),
-                                RETDEC_BGM_CHUNK_BYTES)) {
+    if (!kinoko_bgm_check_guard(track->decoded_samples.get(), RETDEC_BGM_CHUNK_BYTES)) {
         kinoko_trace("bgm:decode-guard-after-failed");
         return 0;
     }
@@ -1060,8 +966,6 @@ static int kinoko_bgm_prepare_track_default_math(uint32_t handle, const char *pa
     int error = 0;
     BgmTrack *track = &g_kinoko_bgm_track;
     OutputBufferPtr buffer;
-    unsigned char *scratch = NULL;
-    short *decoded_scratch = NULL;
     WaveHeader format;
 
     kinoko_trace_audio_text("bgm:prepare-path", path);
@@ -1105,25 +1009,14 @@ static int kinoko_bgm_prepare_track_default_math(uint32_t handle, const char *pa
         free(encoded);
         return 0;
     }
-    scratch = (unsigned char *)malloc(
-        (RETDEC_BGM_CHUNK_BYTES / sizeof(short)) *
-        RETDEC_BGM_MAX_CHANNELS * sizeof(short) + RETDEC_BGM_GUARD_BYTES);
-    if (scratch != NULL)
-        decoded_scratch = (short *)malloc(RETDEC_BGM_CHUNK_BYTES +
-                                          RETDEC_BGM_GUARD_BYTES);
-    if (scratch == NULL || decoded_scratch == NULL) {
+    auto* decoded_scratch = static_cast<short*>(malloc(RETDEC_BGM_CHUNK_BYTES + RETDEC_BGM_GUARD_BYTES));
+    if (!decoded_scratch) {
         kinoko_trace("bgm:scratch-alloc-failed");
         buffer.reset();
-        free(scratch);
-        free(decoded_scratch);
         decoder.reset();
         free(encoded);
         return 0;
     }
-    kinoko_bgm_write_guard(
-        scratch,
-        (RETDEC_BGM_CHUNK_BYTES / sizeof(short)) *
-        RETDEC_BGM_MAX_CHANNELS * sizeof(short));
     kinoko_bgm_write_guard(decoded_scratch, RETDEC_BGM_CHUNK_BYTES);
     *track = BgmTrack{};
     track->handle = handle;
@@ -1131,7 +1024,6 @@ static int kinoko_bgm_prepare_track_default_math(uint32_t handle, const char *pa
     track->buffer_bytes = RETDEC_BGM_BUFFER_BYTES;
     track->encoded_data.reset(encoded);
     track->encoded_bytes = encoded_size;
-    track->decode_scratch.reset((short *)scratch);
     track->decoded_samples.reset(decoded_scratch);
     track->decoder = std::move(decoder);
     track->sample_rate = info.sample_rate;

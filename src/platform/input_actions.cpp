@@ -68,6 +68,7 @@ bool number(const std::string& s,int limit,int& n) {
 }
 bool parse_bindings(std::string_view text,Bindings& destination,std::string& error,
                     int (*key_scan)(const std::string&)) {
+    if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
     Bindings result=classic_bindings();
     std::array<bool,Count> seen{};
     bool version=false; int line=0;

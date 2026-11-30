@@ -1,7 +1,9 @@
 #include "kinoko/runtime_paths.h"
 #include "kinoko/runtime_options.hpp"
 #include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_iostream.h>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
 namespace kinoko::runtime {
 namespace {
@@ -65,19 +67,31 @@ std::string save_path(const char* name) {
     for(const auto& part:relative)if(part=="..")return {};
     return (settings.save_dir/relative).u8string();
 }
+std::filesystem::path executable_directory(const char* sdl_base_path) {
+    if (!sdl_base_path || !*sdl_base_path) return {};
+    auto directory = std::filesystem::u8path(sdl_base_path).lexically_normal();
+    if (directory.filename().empty()) directory = directory.parent_path();
+    // SDL defaults to Contents/Resources in .app bundles. Kinoko stages assets beside the EXE.
+    if (directory.filename() == "Resources" && directory.parent_path().filename() == "Contents"
+        && directory.parent_path().parent_path().extension() == ".app")
+        return directory.parent_path() / "MacOS";
+    return directory;
+}
+std::vector<unsigned char> read_staged_file(const std::filesystem::path& relative) {
+    const auto directory = executable_directory(SDL_GetBasePath());
+    if (directory.empty()) throw std::runtime_error(SDL_GetError());
+    const auto path = (directory / relative).u8string();
+    size_t size = 0;
+    std::unique_ptr<void, decltype(&SDL_free)> data(SDL_LoadFile(path.c_str(), &size), SDL_free);
+    if (!data || !size) throw std::runtime_error("Cannot read staged file: " + path);
+    const auto* first = static_cast<const unsigned char*>(data.get());
+    return {first, first + size};
+}
 }
 extern "C" int kinoko_use_executable_directory() {
     try {
-        const char* base=SDL_GetBasePath();
-        if(!base || !*base) return 0;
-        auto directory=std::filesystem::u8path(base).lexically_normal();
-        if(directory.filename().empty()) directory=directory.parent_path();
-        // SDL's default for a standard .app bundle is Contents/Resources.
-        // Our packaging rule keeps DAT beside the binary in Contents/MacOS.
-        // This is a path convention, with no native OS API or backend.
-        if(directory.filename()=="Resources" && directory.parent_path().filename()=="Contents"
-            && directory.parent_path().parent_path().extension()==".app")
-            directory=directory.parent_path()/"MacOS";
+        const auto directory = kinoko::runtime::executable_directory(SDL_GetBasePath());
+        if (directory.empty()) return 0;
         std::error_code error;
         std::filesystem::current_path(directory,error);
         return !error;
