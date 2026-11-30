@@ -128,7 +128,7 @@ extern "C" int32_t kinoko_pat_read_animations(KinokoArchiveReader *stream,Kinoko
         node.set(&AnimationRecord::duration_total,duration);
         if (take==-2 && !tail) return 0;
         auto* adopted = allocation.get();
-        kinoko_animation_manager_adopt(receiver, take, adopted);
+        if (!kinoko_animation_manager_adopt(receiver, take, adopted)) return 0;
         allocation.release();
         if (take==-2) {
             RecordView<AnimationRecord>(tail).set(&AnimationRecord::next,adopted);
@@ -175,11 +175,9 @@ extern "C" int32_t kinoko_pat_load(KinokoActorManager *receiver,const char *file
             char name[129]{};
             if (!reader.bytes(name,128)) return 0;
             const auto handle=load_texture(directory,name);
-            try {
-                kinoko_animation_add_texture(receiver,handle); // preserve missing handle slot
-            } catch (...) {
+            if (!kinoko_animation_add_texture(receiver,handle)) { // preserve missing handle slot
                 if (handle) kinoko_texture_release(handle);
-                throw;
+                return 0;
             }
         }
         if (!kinoko_pat_read_animations(owner.get(),receiver,base)) return 0;

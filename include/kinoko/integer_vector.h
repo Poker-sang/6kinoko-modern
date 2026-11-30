@@ -16,7 +16,7 @@ void kinoko_integer_vector_destroy(KinokoIntegerVector* slot);
 void kinoko_integer_vector_clear(KinokoIntegerVector* slot);
 uint32_t kinoko_integer_vector_size(const KinokoIntegerVector* slot);
 const int32_t* kinoko_integer_vector_data(const KinokoIntegerVector* slot);
-void kinoko_integer_vector_append(KinokoIntegerVector* slot,int32_t value);
+int32_t kinoko_integer_vector_append(KinokoIntegerVector* slot,int32_t value);
 #ifdef __cplusplus
 }
 static_assert(sizeof(KinokoIntegerVector)==sizeof(void*)+2*sizeof(uint32_t));
