@@ -90,7 +90,9 @@ extern "C" KinokoFile* kinoko_archive_open_entry(const char *path,uint32_t *offs
         if(entry.archive>=archives.size()) return 0;
         *offset=entry.offset;*size=entry.size;
         File file(archives[entry.archive].c_str(),KINOKO_FILE_READ);if(!file) return 0;
-        kinoko_file_seek(file.get(),static_cast<int32_t>(entry.offset),KINOKO_FILE_BEGIN);
+        // DAT offsets are unsigned 32-bit positions, not signed seek deltas.
+        // A failed seek must not hand a caller the archive header as its entry.
+        if (kinoko_file_seek(file.get(),entry.offset,KINOKO_FILE_BEGIN)!=entry.offset) return 0;
         return file.detach();
     }
     return 0;

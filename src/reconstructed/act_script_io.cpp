@@ -102,8 +102,11 @@ extern "C" int32_t __fastcall kinoko_method_write_act_script(void* script, void*
     if (!script || !writer) return 0;
     kinoko::act::ScriptPayloadView payload(script);
     const auto was_compiled = payload.get(&kinoko::act::ScriptPayloadRecord::compiled);
-    payload.set(&kinoko::act::ScriptPayloadRecord::compiled, static_cast<uint8_t>(kinoko_act_script_output_compiled()));
-    uint8_t has_schema = !kinoko_act_script_output_compiled();
+    const auto output_mode = kinoko_act_script_output_compiled();
+    // Serialization mode describes this output, not the caller's stored bytes.
+    // Keep it local so a failed transfer/compile leaves the script retryable.
+    auto compiled_flag = static_cast<uint8_t>(output_mode);
+    uint8_t has_schema = !output_mode;
     if (!transfer(writer, has_schema)) return 0;
     if (has_schema) {
         uint32_t count = 2, boolean_type = 2, string_type = 3;
@@ -111,7 +114,6 @@ extern "C" int32_t __fastcall kinoko_method_write_act_script(void* script, void*
             !write_string(writer,"filePath",8) || !transfer(writer,string_type)) return 0;
     }
     auto path = kinoko::legacy::StringView(kinoko::act::ScriptStorageView(script).bytes(&kinoko::act::ScriptStorageRecord::file_name));
-    auto compiled_flag = payload.get(&kinoko::act::ScriptPayloadRecord::compiled);
     if (!transfer(writer, compiled_flag) || !write_string(writer, path.data(), path.length())) return 0;
     const auto bytes = payload.get(&kinoko::act::ScriptPayloadRecord::bytes);
     auto size = payload.get(&kinoko::act::ScriptPayloadRecord::size);
@@ -119,7 +121,7 @@ extern "C" int32_t __fastcall kinoko_method_write_act_script(void* script, void*
         // 4165A3 writes the stored compiled buffer directly, without another
         // size prefix, and does not inspect that virtual write's result.
         transfer(writer, bytes, size);
-    } else if (!kinoko_act_script_output_compiled()) {
+    } else if (!output_mode) {
         if (!transfer(writer, size) || !transfer(writer, bytes, size)) return 0;
     } else {
         const auto start = seek(writer, 0, 1);
@@ -143,7 +145,6 @@ extern "C" int32_t __fastcall kinoko_method_write_act_script(void* script, void*
         if (!transfer(writer, length_with_prefix)) return 0;
         seek(writer, 0, 2);
     }
-    payload.set(&kinoko::act::ScriptPayloadRecord::compiled, was_compiled);
     return 1;
 }
 

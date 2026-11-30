@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 
 namespace kinoko::act {
@@ -51,9 +52,20 @@ inline void assign_script_payload(ScriptTextView destination, ScriptTextView sou
 // GetText(415EA0) followed by SetText(415F60), including ignoring GetText's
 // E_FAIL for compiled input. SetText does not change the destination flag.
 inline void copy_script_text(ScriptTextView destination, ScriptTextView source) {
-    const std::string text = source.get(&ScriptTextRecord::compiled)
-        ? "/* This script is compiled. Can't read this. Don't edit this.*/"
-        : source.get(&ScriptTextRecord::buffer);
+    std::string text;
+    if (source.get(&ScriptTextRecord::compiled)) {
+        text = "/* This script is compiled. Can't read this. Don't edit this.*/";
+    } else {
+        const auto size = source.get(&ScriptTextRecord::size);
+        const auto* bytes = source.get(&ScriptTextRecord::buffer);
+        if (size < 0 || (size && !bytes)) throw std::invalid_argument("ACT script payload");
+        // Archive payloads have an explicit extent and need not include a NUL.
+        // Preserve GetText's first-NUL semantics without reading the next allocation.
+        if (size) {
+            const auto* end = static_cast<const char*>(std::memchr(bytes, 0, static_cast<size_t>(size)));
+            text.assign(bytes, end ? static_cast<size_t>(end - bytes) : static_cast<size_t>(size));
+        }
+    }
     kinoko::legacy::StringView(destination.bytes(&ScriptTextRecord::file_name)).assign("", 0);
     kinoko::memory::Allocation<char> buffer(static_cast<char *>(std::malloc(text.size() + 1)));
     if (!buffer) throw std::bad_alloc();

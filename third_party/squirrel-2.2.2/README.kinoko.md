@@ -1,7 +1,7 @@
 # Squirrel 2.2.2
 
-The include/ and squirrel/ source directories, COPYRIGHT and HISTORY are
-copied unchanged from the supplied ../squirrel-2.2.2/SQUIRREL2 tree.
+The include/ and squirrel/ source directories, COPYRIGHT and HISTORY were
+originally copied from the supplied ../squirrel-2.2.2/SQUIRREL2 tree.
 See COPYRIGHT and the license notice in include/squirrel.h.
 
 The build directly compiles all 12 core squirrel/*.cpp files into a static
@@ -52,3 +52,18 @@ results. For example, under FE_UPWARD, cos(binary32 0x3f5710c4) must narrow to
 0x3f2ad9fc; the prior Linux float overload returned 0x3f2ad9fd, causing a replay
 velocity difference at frame 3444. This is precision selection, not a replacement
 random generator or a guarantee that every platform libm is bit-identical.
+
+## Argument-transfer stack reservation (2026-11-30)
+
+`sqbaselib.cpp` now reserves destination stack space before the thread `call`
+delegate copies its root and arguments, and before `acall`/`pacall` expand an
+argument array. `SQVM::Push` and `sq_move` do not grow the stack; the child's
+initial register allowance and a native call's fixed overhead do not cover
+every valid argument list. The retained host thread-call bridge applies the
+same reservation. Parameter order, references, return values, error handling
+and suspend/wakeup behavior are unchanged.
+
+`tests/squirrel_source_vm_contract.cpp` covers ordinary calls with zero, fixed
+and variable argument counts, mixed value types and shared object identity.
+The 2026-09-17 hashes above describe the original snapshot, not these local
+source changes. This patch does not change the bytecode or savedata formats.

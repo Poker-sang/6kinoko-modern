@@ -670,6 +670,9 @@ static SQInteger _closure_acall(HSQUIRRELVM v,SQBool raiseerror)
 {
 	SQArray *aparams=_array(stack_get(v,2));
 	SQInteger nparams=aparams->Size();
+	// The native-call overhead does not cover an arbitrary argument array.
+	// Reserve the closure and every argument before unchecked Push operations.
+	sq_reservestack(v,nparams+1);
 	v->Push(stack_get(v,1));
 	for(SQInteger i=0;i<nparams;i++)v->Push(aparams->_values[i]);
 	return SQ_SUCCEEDED(sq_call(v,nparams,SQTrue,raiseerror))?1:SQ_ERROR;
@@ -770,6 +773,9 @@ static SQInteger thread_call(HSQUIRRELVM v)
 	SQObjectPtr o = stack_get(v,1);
 	if(sq_type(o) == OT_THREAD) {
 		SQInteger nparams = sq_gettop(v);
+		// The child starts with space for its closure's registers, not every
+		// caller argument. Push/sq_move do not grow the destination stack.
+		sq_reservestack(_thread(o),nparams);
 		_thread(o)->Push(_thread(o)->_roottable);
 		for(SQInteger i = 2; i<(nparams+1); i++)
 			sq_move(_thread(o),v,i);

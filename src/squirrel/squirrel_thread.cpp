@@ -43,6 +43,9 @@ extern "C" int32_t kinoko_sq_thread_call(SQVM* vm) {
     if (sq_type(object) != OT_THREAD) return sq_throwerror(v, _SC("wrong parameter"));
     auto *thread = _thread(object);
     const auto nargs = sq_gettop(v);
+    // Match the active source delegate: reserve the root and all arguments
+    // before copying into the child's independently sized stack.
+    sq_reservestack(thread, nargs);
     thread->Push(thread->_roottable);
     for (SQInteger i = 2; i <= nargs; ++i) sq_move(thread, v, i);
     if (SQ_SUCCEEDED(kinoko_sq_call(thread, nargs, SQTrue, SQFalse))) {
