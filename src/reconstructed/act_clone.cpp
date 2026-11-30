@@ -55,7 +55,9 @@ extern "C" KinokoActKey* __fastcall kinoko_method_clone_act_key(KinokoActKey* so
     output_name.assign(input_name.data(),input_name.length());
     if (output_name.length()!=input_name.length()) return nullptr;
     if (auto* layout=input.get(&KeyRecord::layout)) {
-        output.set(&KeyRecord::layout, LayoutMethods(layout).clone());
+        auto* copy = LayoutMethods(layout).clone();
+        if (!copy) return nullptr; // Reject the key so layer/document cloning can unwind.
+        output.set(&KeyRecord::layout, copy);
     }
     return reinterpret_cast<KinokoActKey*>(result.release());
 }

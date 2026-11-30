@@ -6,6 +6,7 @@
 #include "kinoko/squirrel_host_compat.h"
 #include <squirrel.h>
 #include "kinoko/file_service.hpp"
+#include "kinoko/atomic_file.hpp"
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -293,8 +294,8 @@ int32_t save_file(const char *path, Object input) {
     kinoko_trace("savedata:save-begin");
     kinoko_trace(path);
     int32_t result = 0;
-    // Finish serialization before opening with CREATE_ALWAYS. A conversion or
-    // compression failure must not erase the previously saved file.
+    // Finish serialization, then replace the save only after every file write
+    // succeeds. Conversion, compression and I/O failures preserve the old save.
     auto raw = allocate_buffer();
     auto encoded = allocate_buffer();
     if (raw && encoded) {
@@ -307,10 +308,10 @@ int32_t save_file(const char *path, Object input) {
             kinoko_trace_i32("savedata:encoded-size", static_cast<int32_t>(encoded_size));
             if (encoded_size && encoded_size <= kFileBufferSize) {
                 const auto selected=kinoko::runtime::save_path(path);
-                File file(selected.c_str(), KINOKO_FILE_WRITE,!kinoko::runtime::options().save_dir.empty());
+                kinoko::io::AtomicFile file(selected.c_str(), !kinoko::runtime::options().save_dir.empty());
                 if (file &&
                     file.write(&encoded_size, sizeof(encoded_size)) &&
-                    file.write(encoded.get(), encoded_size)) result = 1;
+                    file.write(encoded.get(), encoded_size) && file.commit()) result = 1;
             }
         }
     }

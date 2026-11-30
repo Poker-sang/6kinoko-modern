@@ -11,8 +11,21 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <vector>
+
+namespace { bool fail_next_cpp_allocation = false; }
+void* operator new(std::size_t size) {
+    if (fail_next_cpp_allocation) {
+        fail_next_cpp_allocation = false;
+        throw std::bad_alloc();
+    }
+    if (void* value = std::malloc(size ? size : 1)) return value;
+    throw std::bad_alloc();
+}
+void operator delete(void* value) noexcept { std::free(value); }
+void operator delete(void* value, std::size_t) noexcept { std::free(value); }
 
 namespace {
 using namespace kinoko::act;
@@ -109,6 +122,69 @@ void invalid_extent() {
         require(rejected, "invalid source extent is rejected before copying");
         expect_text(destination, "keep");
     }
+}
+
+void payload_assignment() {
+    Script source, destination;
+    const char payload[] = {'a', '\0', 'b', 'c'};
+    source.bytes(payload, sizeof(payload), sizeof(payload));
+    source.record.compiled = 1;
+    const char path[] = "an independently owned ACT script filename.nut";
+    kinoko::legacy::StringView(&source.record.file_name).assign(path, sizeof(path) - 1);
+    destination.bytes("keep", 5, 5);
+    kinoko::legacy::StringView(&destination.record.file_name).assign("old-name.nut", 12);
+    std::memset(&destination.record.callbacks, 0xa5, sizeof(destination.record.callbacks));
+    destination.record.unknown88 = 0x12345678;
+    const auto before = destination.record;
+    std::array<unsigned char, sizeof(ScriptTextRecord)> before_bytes;
+    std::memcpy(before_bytes.data(), &destination.record, before_bytes.size());
+
+    // Filename allocation failure follows successful payload allocation. The
+    // live record must retain both its old extent and its old owned storage.
+    fail_next_cpp_allocation = true;
+    bool rejected = false;
+    try { assign_script_payload(destination.view(), source.view()); }
+    catch (const std::bad_alloc&) { rejected = true; }
+    fail_next_cpp_allocation = false;
+    require(rejected && std::memcmp(&destination.record, before_bytes.data(), before_bytes.size()) == 0,
+        "failed assignment preserves the entire destination record");
+    expect_text(destination, "keep");
+    require(std::strcmp(kinoko::legacy::StringView(&destination.record.file_name).data(), "old-name.nut") == 0,
+        "failed assignment keeps the original filename");
+
+    assign_script_payload(destination.view(), source.view());
+    require(destination.record.size == sizeof(payload) && destination.record.compiled == 1 && destination.record.dirty == 1,
+        "retry copies binary extent and flag without text conversion");
+    require(destination.record.buffer != source.record.buffer &&
+        std::memcmp(destination.record.buffer, payload, sizeof(payload)) == 0,
+        "assignment owns an exact binary payload copy");
+    require(std::strcmp(kinoko::legacy::StringView(&destination.record.file_name).data(), path) == 0 &&
+        kinoko::legacy::StringView(&destination.record.file_name).data() != kinoko::legacy::StringView(&source.record.file_name).data(),
+        "assignment independently owns the copied filename");
+    require(destination.record.unknown88 == before.unknown88 &&
+        std::memcmp(&destination.record.callbacks, &before.callbacks, sizeof(before.callbacks)) == 0,
+        "assignment preserves callback ownership and unknown fields");
+    assign_script_payload(destination.view(), destination.view());
+    require(destination.record.size == sizeof(payload) &&
+        std::memcmp(destination.record.buffer, payload, sizeof(payload)) == 0 &&
+        std::strcmp(kinoko::legacy::StringView(&destination.record.file_name).data(), path) == 0,
+        "self assignment finishes both copies before releasing either source");
+
+    std::free(source.record.buffer); source.record.buffer = nullptr;
+    std::array<unsigned char, sizeof(ScriptTextRecord)> valid;
+    std::memcpy(valid.data(), &destination.record, valid.size());
+    for (const int32_t size : {-1, 1}) {
+        source.record.size = size;
+        rejected = false;
+        try { assign_script_payload(destination.view(), source.view()); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected && std::memcmp(&destination.record, valid.data(), valid.size()) == 0,
+            "invalid assignment extent leaves all destination state unchanged");
+    }
+    source.record.size = 0;
+    assign_script_payload(destination.view(), source.view());
+    require(destination.record.size == 0 && destination.record.buffer && *destination.record.buffer == '\0',
+        "zero-length assignment owns initialized empty storage");
 }
 
 struct Stream {
@@ -322,7 +398,7 @@ extern "C" void kinoko_trace(const char*) {}
 extern "C" void kinoko_trace_i32(const char*, int32_t) {}
 int main() {
     try {
-        payload_boundaries(); clone_semantics(); invalid_extent(); writer_retry(); reader_retry();
+        payload_boundaries(); clone_semantics(); invalid_extent(); payload_assignment(); writer_retry(); reader_retry();
         std::puts("ACT script text contract passed");
         return 0;
     } catch (const std::exception& error) {

@@ -34,19 +34,31 @@ static_assert(offsetof(ScriptTextRecord, compiled) == 101);
 #endif
 // 416700 assignment used by 41ECA0. Never copies live callback records.
 inline void assign_script_payload(ScriptTextView destination, ScriptTextView source) {
-    const kinoko::legacy::StringView input(source.bytes(&ScriptTextRecord::file_name));
-    kinoko::legacy::StringView(destination.bytes(&ScriptTextRecord::file_name)).assign(input.data(), input.length());
     const auto size = source.get(&ScriptTextRecord::size);
-    destination.set(&ScriptTextRecord::size, size);
-    destination.set(&ScriptTextRecord::dirty, uint8_t{1});
-    destination.set(&ScriptTextRecord::compiled, source.get(&ScriptTextRecord::compiled));
-    if (size < 0) return;
+    const auto* bytes = source.get(&ScriptTextRecord::buffer);
+    if (size < 0 || (size && !bytes)) throw std::invalid_argument("ACT script payload");
     kinoko::memory::Allocation<char> buffer(static_cast<char *>(std::calloc(size ? size : 1, 1)));
     if (!buffer) throw std::bad_alloc();
-    if (auto *bytes = source.get(&ScriptTextRecord::buffer))
-        std::memcpy(buffer.get(), bytes, static_cast<size_t>(size));
+    if (size) std::memcpy(buffer.get(), bytes, static_cast<size_t>(size));
+    const auto compiled = source.get(&ScriptTextRecord::compiled);
+    const kinoko::legacy::StringView input(source.bytes(&ScriptTextRecord::file_name));
+    kinoko::legacy::StringRecord name{{}, 0, kinoko::legacy::StringView::inline_capacity};
+    const kinoko::legacy::StringView pending_name(&name);
+    pending_name.assign(input.data(), input.length());
+    // StringView preserves its old value on allocation failure. A fresh empty
+    // record makes that failure detectable without changing the live filename.
+    if (pending_name.length() != input.length()) {
+        pending_name.destroy();
+        throw std::bad_alloc();
+    }
+    // All fallible work is complete, including when source aliases destination.
+    kinoko::legacy::StringView(destination.bytes(&ScriptTextRecord::file_name)).destroy();
+    destination.set(&ScriptTextRecord::file_name, name);
     std::free(destination.get(&ScriptTextRecord::buffer));
     destination.set(&ScriptTextRecord::buffer, buffer.release());
+    destination.set(&ScriptTextRecord::size, size);
+    destination.set(&ScriptTextRecord::dirty, uint8_t{1});
+    destination.set(&ScriptTextRecord::compiled, compiled);
 }
 
 // GetText(415EA0) followed by SetText(415F60), including ignoring GetText's
@@ -66,10 +78,10 @@ inline void copy_script_text(ScriptTextView destination, ScriptTextView source) 
             text.assign(bytes, end ? static_cast<size_t>(end - bytes) : static_cast<size_t>(size));
         }
     }
-    kinoko::legacy::StringView(destination.bytes(&ScriptTextRecord::file_name)).assign("", 0);
     kinoko::memory::Allocation<char> buffer(static_cast<char *>(std::malloc(text.size() + 1)));
     if (!buffer) throw std::bad_alloc();
     std::memcpy(buffer.get(), text.c_str(), text.size() + 1);
+    kinoko::legacy::StringView(destination.bytes(&ScriptTextRecord::file_name)).destroy();
     std::free(destination.get(&ScriptTextRecord::buffer));
     destination.set(&ScriptTextRecord::buffer, buffer.release());
     destination.set(&ScriptTextRecord::size, static_cast<int32_t>(text.size() + 1));

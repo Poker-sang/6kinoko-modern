@@ -821,6 +821,14 @@ target_include_directories(kinoko_pat_animation_contract PRIVATE include)
 target_link_libraries(kinoko_pat_animation_contract PRIVATE kinoko_native_methods)
 add_test(NAME pat_animation_contract COMMAND kinoko_pat_animation_contract)
 
+add_executable(kinoko_act_key_clone_contract tests/act_key_clone_contract.cpp)
+target_link_libraries(kinoko_act_key_clone_contract PRIVATE kinoko_native_methods kinoko_legacy_string)
+add_test(NAME act_key_clone_contract COMMAND kinoko_act_key_clone_contract)
+
+add_executable(kinoko_collision_support_contract tests/collision_support_contract.cpp)
+target_link_libraries(kinoko_collision_support_contract PRIVATE kinoko_native_methods kinoko_actor_collision kinoko_native_control)
+add_test(NAME collision_support_contract COMMAND kinoko_collision_support_contract)
+
 add_executable(kinoko_actor_initialization_contract tests/actor_initialization_contract.cpp
     src/squirrel/actor_initialization.cpp)
 target_include_directories(kinoko_actor_initialization_contract PRIVATE include
@@ -928,7 +936,7 @@ set(KINOKO_TOOL_TARGETS
     kinoko_camera_contract
 
 
-    kinoko_pat_animation_contract
+    kinoko_pat_animation_contract kinoko_act_key_clone_contract kinoko_collision_support_contract
     kinoko_archive_inspect kinoko_archive_smoke
     kinoko_asset_probe kinoko_dump_inspect kinoko_process_dump
     kinoko_legacy_abi_contract kinoko_game_math_contract

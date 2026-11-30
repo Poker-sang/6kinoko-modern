@@ -1,4 +1,5 @@
 #include "kinoko/savedata.h"
+#include "kinoko/atomic_file.hpp"
 #include "kinoko/runtime_options.hpp"
 #include "kinoko/squirrel_game_objects.h"
 #include <type_traits>
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -104,6 +106,51 @@ void encoded_fixture(const std::string& path,const Bytes& raw) {
     require(compress2(encoded.data(),&size,raw.data(),static_cast<uLong>(raw.size()),Z_DEFAULT_COMPRESSION)==Z_OK,"fixture compression");
     Bytes file; word(file,static_cast<uint32_t>(size)); file.insert(file.end(),encoded.begin(),encoded.begin()+size);
     write_bytes(path,file);
+}
+void check_atomic_writes(Files& files) {
+    const auto path = files.path("atomic-write.dat");
+    const Bytes original{'p','r','e','v','i','o','u','s'};
+    const Bytes replacement{'n','e','w'};
+    write_bytes(path,original);
+    {
+        kinoko::io::AtomicFile writer(path.c_str());
+        require(bool(writer) && writer.write("head",4),"write staged prefix");
+        require(read_bytes(path)==original,"uncommitted write preserves old bytes");
+    }
+    require(read_bytes(path)==original,"abandoned partial write preserves old bytes");
+    {
+        kinoko::io::AtomicFile writer(path.c_str());
+        require(bool(writer) && writer.write("head",4),"write prefix before failure");
+        require(!writer.write(nullptr,1),"reject invalid payload after prefix");
+        require(!writer.write(replacement.data(),static_cast<uint32_t>(replacement.size())),
+            "write failure remains sticky");
+        require(!writer.commit(),"failed partial write cannot replace old file");
+    }
+    require(read_bytes(path)==original,"failed partial write preserves old bytes");
+    {
+        kinoko::io::AtomicFile first(path.c_str()), second(path.c_str());
+        require(bool(first) && bool(second),"simultaneous saves own distinct staging files");
+        require(first.write("first",5) && second.write(replacement.data(),
+            static_cast<uint32_t>(replacement.size())),"write two complete staging files");
+        require(first.commit(),"commit first complete file");
+        require(read_bytes(path)==Bytes({'f','i','r','s','t'}),"first complete file visible");
+        require(second.commit(),"commit shorter replacement file");
+        require(!second.commit(),"committed owner cannot commit twice");
+    }
+    require(read_bytes(path)==replacement,"shorter replacement leaves no stale tail");
+    const auto blocked = files.path("replacement-directory");
+    require(std::filesystem::create_directory(blocked),"create replacement failure fixture");
+    const auto marker = (std::filesystem::path(blocked)/"retained.dat").string();
+    write_bytes(marker,original);
+    {
+        kinoko::io::AtomicFile writer(blocked.c_str());
+        require(bool(writer) && writer.write("complete",8),"complete stage before replace failure");
+        require(!writer.commit(),"file cannot replace a nonempty directory");
+    }
+    require(read_bytes(marker)==original,"replacement failure preserves destination");
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(path).parent_path()))
+        require(entry.path().filename().string().rfind(".kinoko-save-",0)!=0,
+            "staged files close and retire on every path");
 }
 void check_saved_wire(const std::string& path,const Bytes& expected) {
     const auto file=read_bytes(path); require(file.size()>=4,"saved length prefix");
@@ -241,6 +288,7 @@ void check_serialization_guards(HSQUIRRELVM vm,Files& files) {
 int main() {
     try {
         Machine machine; auto* vm=machine.vm; Files files;
+        check_atomic_writes(files);
         check_serialization_guards(vm,files);
         const auto saved=files.path("roundtrip.dat"), golden=files.path("golden.dat");
         const auto bad=files.path("bad.dat"), missing=files.path("missing.dat");
@@ -277,6 +325,14 @@ int main() {
         require(!file_call(vm,saved,"too_large",true),"oversized table save fails");
         require(read_bytes(saved)==previous_save,"serialization failure preserves existing save");
         require(!file_call(vm,missing,"blank",false),"missing file fails");
+        const auto blocked_save=files.path("blocked-save");
+        require(std::filesystem::create_directory(blocked_save),"create blocked save destination");
+        const auto retained=(std::filesystem::path(blocked_save)/"retained.dat").string();
+        write_bytes(retained,previous_save);
+        require(!file_call(vm,blocked_save,"source",true),"save reports final replacement failure");
+        require(read_bytes(retained)==previous_save,"failed save replacement preserves prior destination");
+        require(file_call(vm,saved,"source",true),"save recovers after final replacement failure");
+        require(file_call(vm,saved,"destination",false),"recovered save remains loadable");
         require(!file_call(vm,(std::filesystem::path(missing)/"child.dat").string(),"source",true),"invalid parent save fails");
         write_bytes(bad,{1,2,3}); require(!file_call(vm,bad,"blank",false),"short file header fails");
         Bytes oversized; word(oversized,0x20001); write_bytes(bad,oversized);

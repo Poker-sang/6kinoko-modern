@@ -4,6 +4,7 @@
 #include "kinoko/input_devices.h"
 #include "kinoko/input_cluster.h"
 #include "kinoko/file_service.hpp"
+#include "kinoko/atomic_file.hpp"
 #include "kinoko/runtime_options.hpp"
 #include <cstdint>
 #include <cstring>
@@ -48,10 +49,12 @@ extern "C" int32_t kinoko_input_save_config(KinokoInputManager* manager, const c
     kinoko_trace_i32("46b7c0:path", diagnostic_address(path));
     {
         const auto selected=kinoko::runtime::save_path(path);
-        ConfigFile file(selected.c_str(), KINOKO_FILE_WRITE,!kinoko::runtime::options().save_dir.empty());
+        kinoko::io::AtomicFile file(selected.c_str(), !kinoko::runtime::options().save_dir.empty());
         if (!file) return 0;
-        file.write(&manager->keyboard.assignment, sizeof(KinokoInputAssignment));
-        if (kinoko_input_devices_size(manager)) file.write(&kinoko_input_devices_at(manager, 0)->assignment, sizeof(KinokoInputAssignment));
+        if (!file.write(&manager->keyboard.assignment, sizeof(KinokoInputAssignment))) return 0;
+        if (kinoko_input_devices_size(manager) &&
+            !file.write(&kinoko_input_devices_at(manager, 0)->assignment, sizeof(KinokoInputAssignment))) return 0;
+        if (!file.commit()) return 0;
     }
     kinoko::script::diagnostic_name("input:config-saved", path);
     return 0;

@@ -1,5 +1,6 @@
 #include "kinoko/map_manager_records.hpp"
 #include "kinoko/collision_records.hpp"
+#include "kinoko/collision_scan_cache.hpp"
 #include "kinoko/actor_records.hpp"
 #include "kinoko/map_layout_records.hpp"
 #include "kinoko/map_containers.h"
@@ -10,9 +11,6 @@ namespace {
 using namespace kinoko::collision;
 using namespace kinoko::actor;
 using namespace kinoko::map;
-int32_t *scan_cache(const ActorView &actor, int32_t index) {
-    return reinterpret_cast<int32_t *>(actor.bytes(&ActorRecord::collision_scan_cache) + index * sizeof(int32_t));
-}
 class PointHits final {
     StateRecord storage_{};
 public:
@@ -31,7 +29,8 @@ extern "C" uint32_t kinoko_collision_chip_flags(KinokoCollisionState *state, Kin
         auto *layer = LayoutView(*entry).get(&LayoutRecord::owning_layer);
         if (LayerView(layer).get(&LayerRecord::visible)) {
             const auto bounds = receiver.get(&ActorRecord::world_bounds);
-            if (!kinoko_map_collision_query(state, *entry, scan_cache(receiver, index),
+            ActorScanCache cached(receiver, index);
+            if (!kinoko_map_collision_query(state, *entry, cached.data(),
                 static_cast<int32_t>(bounds.left), static_cast<int32_t>(bounds.top),
                 static_cast<int32_t>(bounds.right), static_cast<int32_t>(bounds.bottom), &count)) return 0;
         }
@@ -55,7 +54,8 @@ extern "C" int32_t kinoko_collision_has_chip(KinokoCollisionState *state, Kinoko
     for (auto *entry = layouts.begin; entry != layouts.end; ++entry, ++index) {
         auto *layer = LayoutView(*entry).get(&LayoutRecord::owning_layer);
         if (LayerView(layer).get(&LayerRecord::visible)) {
-            if (!kinoko_map_collision_query(state, *entry, scan_cache(receiver, index),
+            ActorScanCache cached(receiver, index);
+            if (!kinoko_map_collision_query(state, *entry, cached.data(),
                 static_cast<int32_t>(left), static_cast<int32_t>(top),
                 static_cast<int32_t>(right), static_cast<int32_t>(bottom), &count)) return 0;
             if (count > 0) return 1;

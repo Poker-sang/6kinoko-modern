@@ -24,7 +24,9 @@ KinokoActDocument *clone_document(KinokoActDocument *source) {
     for (auto member : {&DocumentRecord::resolution_ms, &DocumentRecord::screen_width,
                        &DocumentRecord::screen_height}) output.set(member, input.get(member));
     const kinoko::legacy::StringView name(input.bytes(&DocumentRecord::name));
-    kinoko::legacy::StringView(output.bytes(&DocumentRecord::name)).assign(name.data(), name.length());
+    const kinoko::legacy::StringView copied_name(output.bytes(&DocumentRecord::name));
+    copied_name.assign(name.data(), name.length());
+    if (copied_name.length() != name.length()) throw std::bad_alloc();
     output.set(&DocumentRecord::offset_x, input.get(&DocumentRecord::offset_x));
     output.set(&DocumentRecord::offset_y, input.get(&DocumentRecord::offset_y));
     for (auto member : {&DocumentRecord::margin_left, &DocumentRecord::margin_right,

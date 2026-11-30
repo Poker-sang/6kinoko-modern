@@ -1,5 +1,6 @@
 #include "kinoko/collision_records.hpp"
 #include "kinoko/collision_lifetime.hpp"
+#include "kinoko/collision_scan_cache.hpp"
 #include "kinoko/actor_records.hpp"
 #include "kinoko/actor_methods.h"
 #include "kinoko/map_layout_records.hpp"
@@ -152,11 +153,8 @@ extern "C" int32_t kinoko_collision_query_actor_map(KinokoCollisionState *state,
     KinokoActLayout *layout, KinokoActor *actor, int32_t layer_index, int32_t *count) {
     const ActorView view(actor);
     const auto bounds = view.get(&ActorRecord::world_bounds);
-    // Original per-layer cache starts at 480. Retain the caller's layer-index
-    // contract; do not add an invented cap to the legacy address calculation.
-    auto *cached = reinterpret_cast<int32_t *>(view.bytes(&ActorRecord::collision_scan_cache) +
-        sizeof(int32_t) * layer_index);
-    return kinoko_map_collision_query(state, layout, cached,
+    ActorScanCache cached(view, layer_index);
+    return kinoko_map_collision_query(state, layout, cached.data(),
         static_cast<int32_t>(bounds.left - 24.0f), static_cast<int32_t>(bounds.top - 24.0f),
         static_cast<int32_t>(bounds.right + 24.0f), static_cast<int32_t>(bounds.bottom + 24.0f), count);
 }
@@ -171,7 +169,12 @@ extern "C" int32_t kinoko_collision_move_actor(KinokoCollisionState *state,
         for (int32_t index = 0; index < layer_count; ++index) {
             auto *layout = collision.get(&StateRecord::layouts).begin[index];
             auto *layer = LayoutView(layout).get(&LayoutRecord::owning_layer);
-            if (!layer || !LayerView(layer).get(&LayerRecord::visible)) continue;
+            if (!layer || !LayerView(layer).get(&LayerRecord::visible)) {
+                // This layer contributes no hits to the current query. Its old
+                // boundary could otherwise claim a later layer's support hit.
+                collision.get(&StateRecord::layer_hit_ends).begin[index] = count;
+                continue;
+            }
             auto *parent = collision.get(&StateRecord::map_parents).begin + index;
             if (!kinoko_collision_query_actor_map(state, layout, actor, index, &count)) return 0;
             collision.get(&StateRecord::layer_hit_ends).begin[index] = count;

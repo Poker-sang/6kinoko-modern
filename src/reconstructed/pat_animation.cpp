@@ -97,7 +97,7 @@ int32_t load_texture(const char *directory,const char *name) {
 
 // 464F80: register each complete node as it is read; pending nodes have scoped
 // ownership. Published nodes/textures remain with the manager on later failure.
-extern "C" int32_t kinoko_pat_read_animations(KinokoArchiveReader *stream,KinokoActorManager *receiver,uint32_t resource_base) {
+extern "C" int32_t kinoko_pat_read_animations(KinokoArchiveReader *stream,KinokoActorManager *receiver,uint32_t resource_base) try {
     const Reader reader(stream);
     const ManagerView manager(receiver);
     uint32_t item_count;
@@ -126,19 +126,19 @@ extern "C" int32_t kinoko_pat_read_animations(KinokoArchiveReader *stream,Kinoko
         for (uint32_t frame=0;frame<count;++frame)
             if (!read_frame(reader,receiver,allocation.get(),reinterpret_cast<KinokoAnimationFrame *>(frames+frame),duration,resource_base)) return 0;
         node.set(&AnimationRecord::duration_total,duration);
+        if (take==-2 && !tail) return 0;
+        auto* adopted = allocation.get();
+        kinoko_animation_manager_adopt(receiver, take, adopted);
+        allocation.release();
         if (take==-2) {
-            if (!tail) return 0;
-            RecordView<AnimationRecord>(tail).set(&AnimationRecord::next,allocation.get());
+            RecordView<AnimationRecord>(tail).set(&AnimationRecord::next,adopted);
             node.set(&AnimationRecord::next,head);
             node.set(&AnimationRecord::previous,tail);
         } else {
-            if (!kinoko_animation_bind(receiver,take,allocation.get())) return 0;
-            head=allocation.get();
+            head=adopted;
             node.set(&AnimationRecord::next,head);
         }
-        auto *adopted=allocation.get();
-        kinoko_animation_manager_adopt(receiver,adopted);
-        allocation.release();tail=adopted;
+        tail=adopted;
     }
     // 465DA9..465E7B: reverse order is observable with chained/duplicate aliases.
     for (auto alias=aliases.rbegin();alias!=aliases.rend();++alias) {
@@ -147,9 +147,11 @@ extern "C" int32_t kinoko_pat_read_animations(KinokoArchiveReader *stream,Kinoko
     }
     kinoko_trace_i32("animation:items",item_count);
     return 1;
+} catch (const std::bad_alloc&) {
+    return 0;
 }
 
-extern "C" int32_t kinoko_pat_load(KinokoActorManager *receiver,const char *file_name,const char *directory) {
+extern "C" int32_t kinoko_pat_load(KinokoActorManager *receiver,const char *file_name,const char *directory) try {
     static std::atomic<int32_t> traces{};
     const auto trace=++traces;
     if (!receiver || !file_name || !directory) return 0;
@@ -173,7 +175,12 @@ extern "C" int32_t kinoko_pat_load(KinokoActorManager *receiver,const char *file
             char name[129]{};
             if (!reader.bytes(name,128)) return 0;
             const auto handle=load_texture(directory,name);
-            kinoko_animation_add_texture(receiver,handle); // preserve missing handle slot
+            try {
+                kinoko_animation_add_texture(receiver,handle); // preserve missing handle slot
+            } catch (...) {
+                if (handle) kinoko_texture_release(handle);
+                throw;
+            }
         }
         if (!kinoko_pat_read_animations(owner.get(),receiver,base)) return 0;
         kinoko_trace_i32("animation:header",version);
@@ -183,4 +190,6 @@ extern "C" int32_t kinoko_pat_load(KinokoActorManager *receiver,const char *file
     }();
     if (trace<=32) kinoko_trace_i32("actor:pat-result",result);
     return result;
+} catch (const std::bad_alloc&) {
+    return 0;
 }

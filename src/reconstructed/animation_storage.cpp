@@ -31,27 +31,30 @@ struct ListStorage { Animations *owner; uint32_t count; };
 static_assert(sizeof(ListStorage)==sizeof(ListIndex));
 using ListView=RecordView<ListStorage>;
 ListView view(void* list) { return ListView(list); }
-void adopt(const ListView list,Animation *animation) {
+}
+extern "C" void kinoko_animation_manager_adopt(KinokoActorManager *manager,int32_t take,KinokoAnimation *animation) {
+    const ListView list(ManagerView(manager).bytes(&ManagerPrefix::animations));
     auto *owner=list.get(&ListStorage::owner);
     if (!owner) {
         owner=new Animations;
         list.set(&ListStorage::owner,owner);
     }
-    // Allocate the list node before taking ownership: the pending owner
-    // remains responsible if emplace throws.
+    // Reserve ownership before publishing a borrowed pointer in the take index.
     owner->emplace_back();
-    owner->back().reset(animation);
+    try {
+        if (take != -2) kinoko_animation_bind(manager, take, animation);
+    } catch (...) {
+        owner->pop_back();
+        throw;
+    }
+    owner->back().reset(reinterpret_cast<Animation *>(animation));
     list.set(&ListStorage::count,static_cast<uint32_t>(owner->size()));
-}
 }
 extern "C" KinokoAnimation *kinoko_animation_allocate(uint32_t count) {
     return reinterpret_cast<KinokoAnimation *>(new Animation(count));
 }
 extern "C" void kinoko_animation_release(KinokoAnimation *animation) {
     delete reinterpret_cast<Animation *>(animation);
-}
-extern "C" void kinoko_animation_manager_adopt(KinokoActorManager *manager,KinokoAnimation *animation) {
-    adopt(ListView(ManagerView(manager).bytes(&ManagerPrefix::animations)),reinterpret_cast<Animation *>(animation));
 }
 extern "C" void kinoko_animation_lookup_construct(KinokoActorManager* manager) {
     ManagerView(manager).view(&ManagerPrefix::animation_lookup).set(&AnimationIndex::owner,new KinokoAnimationLookup);
