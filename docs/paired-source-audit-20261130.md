@@ -79,3 +79,11 @@ The stock resource review covered all 225 ACT files, 10 PAT files (2,710 frames)
 Windows x86 compiled the game and 103 contract executables in `paired-modern-x86-20261130-09`. Windows x64 compiled the game plus the runtime services, callback status, audio, input actions and collision support contracts in `paired-modern-x64-20261130-09`. The corresponding runtime directories contain the three verified original DAT files, font, license and shaders. Local verification comprised compilation and asset checks. Gameplay remains user-owned.
 
 All seven modern CI jobs passed. Windows x64 executed 26 focused tests. Win32 executed the same 26 plus the actor layout contract. The Linux and universal macOS game packages and all three portable builds passed. Rebuild passed its three workflows, including 54 Windows tests. [Modern CI](https://github.com/Poker-sang/6kinoko-modern/actions/runs/46441757547) · [Rebuild Windows CI](https://github.com/Poker-sang/6kinoko-rebuild/actions/runs/46441434136)
+
+## Squirrel argument handling in the game host
+
+Modern `fe04a5d0` restores the vendored Squirrel source and its README to the pre-audit revision. The complete `third_party` tree matches `29789723`. The game host installs the stack-reserving callbacks for `acall`, `pacall` and thread `call` when it opens the root VM. Child threads share these methods. Each array-call regression starts a fresh 64-slot VM so both delegates must independently handle the 96-argument case.
+
+The Windows builds in `paired-modern-x86-20261130-10` and `paired-modern-x64-20261130-10` include the game and its staged resources. The three DAT files beside each executable passed size and SHA256 verification. The x86 build compiled all 103 contract executables. The x64 build also compiled the affected Squirrel contract. Local verification covered compilation and DAT staging. Gameplay remains user-owned.
+
+All seven modern CI jobs passed. The Squirrel regression passed on both Windows architectures among 27 x86 and 26 x64 tests. Rebuild source `9ae02b4d` passed all 54 Windows tests and both additional workflows. [Modern CI](https://github.com/Poker-sang/6kinoko-modern/actions/runs/46446488008) · [Rebuild Windows CI](https://github.com/Poker-sang/6kinoko-rebuild/actions/runs/46446515444)
