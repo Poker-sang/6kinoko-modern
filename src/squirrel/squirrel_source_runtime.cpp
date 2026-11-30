@@ -1,4 +1,5 @@
 #include "kinoko/squirrel_source_runtime.h"
+#include "kinoko/squirrel_value_bridge.h"
 #include "kinoko/squirrel_vm_lifecycle.h"
 #include "kinoko/upstream_bindings.hpp"
 #include <atomic>
@@ -8,6 +9,8 @@
 #include "sqvm.h"
 #include "sqfuncproto.h"
 #include "sqclosure.h"
+#include "sqarray.h"
+#include "sqtable.h"
 
 namespace {
 int32_t address(const void* value) noexcept {
@@ -40,6 +43,33 @@ void remember_vm(SQVM* vm) noexcept {
     std::memcpy(&vtable, vm, sizeof(vtable));
     source_vm_vtable.store(vtable, std::memory_order_relaxed);
 }
+
+template<SQBool raise_error>
+SQInteger call_with_array(SQVM* vm) {
+    auto* arguments = _array(stack_get(vm, 2));
+    const auto count = arguments->Size();
+    sq_reservestack(vm, count + 1);
+    sq_push(vm, 1);
+    for (SQInteger i = 0; i < count; ++i) vm->Push(arguments->_values[i]);
+    return SQ_SUCCEEDED(sq_call(vm, count, SQTrue, raise_error)) ? 1 : SQ_ERROR;
+}
+
+// Replace only the callback in the freshly initialized shared delegate table.
+// Squirrel retains the method's name and argument checks for the root and its threads.
+bool bind_argument_transfers(SQSharedState* state) {
+    const auto bind = [state](const SQObjectPtr& table, const SQChar* name, SQFUNCTION callback) {
+        SQObjectPtr method;
+        if (!_table(table)->Get(SQString::Create(state, name), method) ||
+            sq_type(method) != OT_NATIVECLOSURE) return false;
+        _nativeclosure(method)->_function = callback;
+        return true;
+    };
+    return bind(state->_closure_default_delegate, _SC("acall"), call_with_array<SQTrue>) &&
+           bind(state->_closure_default_delegate, _SC("pacall"), call_with_array<SQFalse>) &&
+           bind(state->_thread_default_delegate, _SC("call"), [](SQVM* vm) -> SQInteger {
+               return kinoko_sq_thread_call(vm);
+           });
+}
 }
 
 extern "C" void kinoko_sq_set_context_exchange(kinoko_sq_context_exchange exchange) {
@@ -59,6 +89,10 @@ extern "C" const void* kinoko_sq_source_vm_vtable(void) {
 }
 extern "C" SQVM* kinoko_sq_open(int32_t stack_size) {
     auto* vm = sq_open(stack_size);
+    if (vm && !bind_argument_transfers(_ss(vm))) {
+        sq_close(vm);
+        return nullptr;
+    }
     remember_vm(vm);
     return vm;
 }

@@ -244,13 +244,13 @@ void argument_transfer_contracts(HSQUIRRELVM vm) {
             arguments += std::to_string(i);
             expected += i * i;
         }
-        // Expand the array before compiling the equivalent many-register
-        // call site, so that call site has not already enlarged this VM.
         for (const auto* method : {"acall", "pacall"}) {
+            // Each delegate must expand the array on its own initially small stack.
+            Machine array_machine;
             const auto array_call = collector + "local arguments = [null]; " +
                 "for (local i = 1; i <= " + std::to_string(count) +
                 "; ++i) arguments.append(i); return collect." + method + "(arguments);";
-            require(evaluate(vm, method, array_call.c_str()) == expected,
+            require(evaluate(array_machine.get(), method, array_call.c_str()) == expected,
                 "closure array call preserves variable arguments");
         }
         // Normal thread calls preserve argument count, order and values,
