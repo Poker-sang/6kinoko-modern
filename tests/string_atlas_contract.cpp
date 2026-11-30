@@ -1,4 +1,5 @@
 #include "kinoko/string_font.h"
+#include "kinoko/string_layout.h"
 #include "kinoko/texture_store.h"
 #include "kinoko/string_runtime.hpp"
 #include <cstdio>
@@ -18,10 +19,11 @@ KinokoTextureSlot kinoko_texture_slots[KINOKO_TEXTURE_CAPACITY]{};
 void kinoko_string_font_configure(Renderer*,KinokoStringLayout*) {}
 int32_t kinoko_string_font_texture(Renderer*) { return 0; }
 void kinoko_string_font_upload(Renderer*,int32_t,const char* character,int32_t x,int32_t y,int32_t* w,int32_t* h) {
-    require(++uploads<=12,"glyph retry failed to advance");
-    // A skipped tag or insufficient room both return zero extent.
-    if(*character=='<' || x+18>512 || y+16>=512) { *w=*h=0; return; }
-    *w=18; *h=16;
+    require(++uploads<=20,"glyph retry failed to advance");
+    const bool fits=*character!='<' && x+18<=512 && y+16<512;
+    const auto extent=kinoko::text::atlas_glyph_extent(fits?18:0,fits?16:0,
+        *character=='D',512-x,512-y);
+    *w=extent.width; *h=extent.height;
 }
 uint32_t kinoko_string_atlas_size(KinokoStringLayout* value) {
     return static_cast<uint32_t>(reinterpret_cast<Layout*>(value)->atlases.size());
@@ -53,5 +55,15 @@ int main() {
         "vertical exhaustion retries on a new page");
     require(!kinoko_string_add_character(layout,"<") && kinoko_string_atlas_size(layout)==3,
         "skipped glyph after visible text terminates on the first unused page");
+    page=static_cast<kinoko::text::FontAtlas*>(kinoko_string_atlas_at(layout,2));
+    require(kinoko_string_add_character(layout,"D") && page->cursor_x==19 && page->row_height==17,
+        "a fitting outlined glyph includes its border");
+    page->cursor_x=505;
+    require(kinoko_string_add_character(layout,"D") && page->cursor_y==17 && page->cursor_x==19,
+        "an outlined glyph too wide to rasterize retries on the next row");
+    const auto short_row=kinoko::text::atlas_glyph_extent(18,16,true,18,32);
+    const auto short_column=kinoko::text::atlas_glyph_extent(18,16,true,32,16);
+    require(!short_row.width && !short_row.height && !short_column.width && !short_column.height,
+        "the outline may not extend beyond the mapped texture region");
     return 0;
 }

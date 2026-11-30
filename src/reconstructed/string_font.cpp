@@ -111,16 +111,20 @@ extern "C" void kinoko_string_font_rasterize(Renderer* r,const char* character,i
         temporary.resize(size_t(r->stride)*r->bound_height);
         r->output = temporary.data();
     }
-    int32_t w=0,h=0;
+    // Empty input and skipped markup retain their transparent outline cell.
+    kinoko::text::GlyphExtent extent{edge,edge};
     {
         FontSession session(r);
-        if(character && *character && *character!='<')
+        if(character && *character && *character!='<') {
+            int32_t w=0,h=0;
             glyph(r,kinoko::text::codepoint(character),w,h);
+            extent=kinoko::text::atlas_glyph_extent(w,h,edge,r->bound_width,r->bound_height);
+        }
     }
-    if(edge) outline(r,temporary.data(),
+    if(edge && extent.width && extent.height) outline(r,temporary.data(),
         static_cast<uint32_t*>(r->destination));
-    if(width) *width=w+edge;
-    if(height) *height=h+edge;
+    if(width) *width=extent.width;
+    if(height) *height=extent.height;
 }
 extern "C" int32_t kinoko_string_font_texture(Renderer* r) {
     kinoko::ComOwner<kinoko::graphics::Texture> texture;
