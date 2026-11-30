@@ -141,10 +141,13 @@ extern "C" void kinoko_copy_act_callback(struct SQVM* id, void* script, int32_t 
     // Only metadata diagnostics: no additional scripted lookup or path dereference.
     kinoko_trace_i32("act:copy-update-script", diagnostic_address(script));
     kinoko_trace_i32("act:copy-update-result", found);
-    if (found) {
+    const auto closure = read<HSQOBJECT>(pair);
+    // A present null slot disables the callback. Sqrat's Function destructor
+    // skips null closures, so retaining its environment here would leak it.
+    if (found && closure._type != OT_NULL) {
         callback.vm = id;
         callback.environment = read<HSQOBJECT>(bytes(global) + offsetof(kinoko::act::LayerObjectRecord,value));
-        callback.closure = read<HSQOBJECT>(pair);
+        callback.closure = closure;
         upstream::sqrat_retain_function(vm, callback.environment, callback.closure);
         write(destination, callback);
     }

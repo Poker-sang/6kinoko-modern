@@ -1,4 +1,5 @@
 #include "kinoko/act_resource_records.hpp"
+#include "kinoko/act_layer_storage.hpp"
 #include "kinoko/script_callbacks.h"
 #include "kinoko/script_file.h"
 #include "kinoko/squirrel_game_objects.h"
@@ -6,6 +7,7 @@
 #include "kinoko/sqrat_object_bridge.h"
 #include "squirrel_bridge_test_support.hpp"
 #include <cstdlib>
+#include <memory>
 #include <vector>
 
 static_assert(!noexcept(kinoko_script_load_file(nullptr, nullptr)), "SqPlus file load may throw across C linkage");
@@ -143,6 +145,70 @@ void callbacks(HSQUIRRELVM vm) {
     }
     for(size_t i=0;i<script.size();++i) if(i<offset || i>=offset+20) require(script[i]==before[i],"callback neighbor canaries");
 }
+// Native-width entry for both x86 and x64; the older fixture helpers above
+// still model Win32 records. Exercise the actual ACT/Sqrat ownership path.
+void callback_ownership(HSQUIRRELVM vm) {
+    Top restore(vm);
+    HSQOBJECT environment, function;
+    sq_newtable(vm); sq_getstackobj(vm,-1,&environment); sq_addref(vm,&environment); sq_pop(vm,1);
+    const char* source="return function() { this.calls += 1; };";
+    require(SQ_SUCCEEDED(sq_compilebuffer(vm,source,static_cast<SQInteger>(std::strlen(source)),
+        "callback-ownership",SQFalse)),"compile callback ownership fixture");
+    sq_pushroottable(vm);
+    require(SQ_SUCCEEDED(sq_call(vm,1,SQTrue,SQFalse)),"create real script callback");
+    sq_getstackobj(vm,-1,&function); sq_addref(vm,&function); sq_pop(vm,2);
+    auto set_slot = [&](const char* name, HSQOBJECT value) {
+        sq_pushobject(vm,environment); sq_pushstring(vm,name,-1); sq_pushobject(vm,value);
+        require(SQ_SUCCEEDED(sq_newslot(vm,-3,SQFalse)),"publish callback fixture slot");
+        sq_pop(vm,1);
+    };
+    HSQOBJECT zero=empty(); zero._type=OT_INTEGER; zero._unVal.nInteger=0;
+    set_slot("calls",zero);
+    auto has_extra_handle = [&](HSQOBJECT value) {
+        sq_pushobject(vm,value);
+        const auto last=sq_release(vm,&value);
+        sq_addref(vm,&value); sq_pop(vm,1);
+        return last==SQFalse;
+    };
+    using Callback=kinoko::act::ActCallbackRecord;
+    kinoko::act::LayerObjectRecord object{};
+    object.methods=kinoko_sqrat_object_vtable(); object.vm=vm;
+    store(object.value.data(),environment);
+    int calls=0;
+    for (const auto* name : {"Init","Update","OnCreate"}) {
+        std::array<unsigned char,sizeof(Callback)+2> storage; storage.fill(0xa7);
+        auto* record=storage.data()+1; // Also verify the byte-backed ABI's alignment.
+        store(record+offsetof(Callback,vm),vm);
+        store(record+offsetof(Callback,environment),empty());
+        store(record+offsetof(Callback,closure),empty());
+        auto capture = [&] { kinoko_copy_act_callback(vm,storage.data(),1,&object,name); };
+        auto execute = [&] {
+            kinoko_sqrat_invoke_callback(record);
+            sq_pushobject(vm,environment); sq_pushstring(vm,"calls",-1);
+            require(SQ_SUCCEEDED(sq_get(vm,-2)),"read callback side effect");
+            require(get_integer(vm)==++calls,"restored callback executes in its environment");
+            sq_pop(vm,2);
+        };
+        set_slot(name,function); capture(); execute();
+        require(has_extra_handle(environment) && has_extra_handle(function),"active callback owns both references");
+        set_slot(name,empty());
+        for (int repeat=0;repeat<3;++repeat) {
+            capture();
+            require(load<HSQOBJECT>(record+offsetof(Callback,environment))._type==OT_NULL &&
+                load<HSQOBJECT>(record+offsetof(Callback,closure))._type==OT_NULL,"explicit null clears callback pairs");
+            kinoko_release_act_callback(record);
+            require(!has_extra_handle(environment) && !has_extra_handle(function),"null callback retains no environment or closure");
+        }
+        set_slot(name,function); capture(); execute();
+        require(has_extra_handle(environment) && has_extra_handle(function),"non-null callback can be restored");
+        kinoko_release_act_callback(record); kinoko_release_act_callback(record);
+        require(!has_extra_handle(environment) && !has_extra_handle(function),"restored callback releases references once");
+        set_slot(name,empty());
+        require(storage.front()==0xa7 && storage.back()==0xa7,"callback ownership neighbor canaries");
+    }
+    require(sq_release(vm,&function)==SQTrue && sq_release(vm,&environment)==SQTrue,"callback fixture owns final external handles");
+    top(vm,restore.saved(),"callback ownership balances VM stack");
+}
 SQInteger write_bytecode(SQUserPointer destination, SQUserPointer data, SQInteger length) {
     auto& output=*static_cast<std::vector<unsigned char>*>(destination);
     const auto* first=static_cast<unsigned char*>(data); output.insert(output.end(),first,first+length); return length;
@@ -251,12 +317,27 @@ void callback_call(HSQUIRRELVM vm) {
     }
 }
 }
-int main() {
+int main(int argc,char** argv) {
     try {
+        if (argc>1) {
+            require(argc==2 && std::strcmp(argv[1],"--callback-ownership")==0,"unknown contract mode");
+            for (int pass=0;pass<8;++pass) {
+                std::unique_ptr<SQVM,decltype(&sq_close)> machine(kinoko_sq_open(64),sq_close);
+                require(machine!=nullptr,"open native-width source VM");
+                auto* vm=machine.get();
+                callback_ownership(vm);
+                auto* child=sq_newthread(vm,64);
+                require(child!=nullptr,"open shared-state child VM");
+                callback_ownership(child);
+                sq_pop(vm,1); top(vm,0,"callback ownership root/child stack balance");
+                std::printf("callback ownership pass %d: root and child VM OK\n",pass+1);
+            }
+            return 0;
+        }
         for(int pass=0;pass<8;++pass) {
             Machine machine; auto vm=machine.get();
             kinoko_primary_vm=reinterpret_cast<SQVM*>(vm); receiver=address(vm); kinoko_sq_set_context_exchange(exchange_vm);
-            constructors(vm); resource_roots(vm); callbacks(vm); embedded(vm); values(vm); callback_call(vm); text_scripts(vm);
+            constructors(vm); resource_roots(vm); callbacks(vm); callback_ownership(vm); embedded(vm); values(vm); callback_call(vm); text_scripts(vm);
             sq_newthread(vm,64); HSQUIRRELVM child=nullptr; sq_getthread(vm,-1,&child);
             embedded(child); callbacks(child);
             require(kinoko_primary_vm==reinterpret_cast<SQVM*>(vm),"child execution restores host VM");

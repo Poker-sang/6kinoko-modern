@@ -773,6 +773,9 @@ foreach(contract IN ITEMS squirrel_native_calls squirrel_game_objects)
     set_tests_properties(${contract}_contract PROPERTIES TIMEOUT 60)
 endforeach()
 
+add_test(NAME act_callback_ownership_contract COMMAND kinoko_squirrel_game_objects_contract --callback-ownership)
+set_tests_properties(act_callback_ownership_contract PROPERTIES TIMEOUT 60)
+
 # /RTC1 checks caller/callee stack agreement without hand-written ESP probes.
 add_executable(kinoko_boost_control_contract tests/boost_control_contract.cpp)
 target_include_directories(kinoko_boost_control_contract PRIVATE "${KINOKO_BOOST_ROOT}")

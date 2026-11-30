@@ -1,11 +1,16 @@
 // Production ACT clone helper and writer; compilation uses the real source VM.
 #include "kinoko/act_script_text.hpp"
 #include "kinoko/act_host.h"
+#include "kinoko/act_runtime.h"
 #include "kinoko/file_io_layout.h"
 #include "kinoko/legacy_method_entries.h"
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -216,13 +221,108 @@ void writer_retry() {
     expected.insert(expected.end(), text, text + sizeof(text));
     require(passthrough.bytes == expected, "compiled passthrough preserves original wire without size prefix");
 }
+
+struct Files {
+    std::filesystem::path directory;
+    int sequence = 0;
+    Files() {
+        const auto stamp = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+        const auto base = std::filesystem::current_path() / ("act-script-read-" + std::to_string(stamp));
+        directory = base;
+        while (!std::filesystem::create_directory(directory)) directory = base.string() + "-" + std::to_string(++sequence);
+        std::printf("Retained ACT script fixtures: %s\n", directory.string().c_str());
+    }
+    std::filesystem::path save(const std::vector<unsigned char>& bytes, size_t length) {
+        const auto path = directory / (std::to_string(++sequence) + ".bin");
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(length));
+        require(file.good(), "write retained ACT input fixture");
+        return path;
+    }
+};
+int read_file(Script& script, const std::filesystem::path& path, bool guarded, bool properties_only = false) {
+    KinokoArchiveReader* reader = nullptr;
+    require(kinoko_reader_open(&reader, path.string().c_str()) != 0, "open actual ACT file reader");
+    const std::unique_ptr<KinokoArchiveReader, decltype(&kinoko_reader_close)> owner(reader, &kinoko_reader_close);
+    if (properties_only) return kinoko_act_read_script_properties(&script.record, reader);
+    return guarded ? kinoko_act_load_script(&script.record, reader)
+        : kinoko_method_read_act_script(&script.record, nullptr, &reader, 1);
+}
+std::vector<unsigned char> encoded_script(bool schema, bool with_path, const char* path) {
+    std::vector<unsigned char> bytes;
+    append(bytes, static_cast<uint8_t>(schema));
+    if (schema) {
+        append(bytes, uint32_t{with_path ? 2u : 1u});
+        // Values are read in map order even when descriptors are reversed.
+        if (with_path) { append_text(bytes, "filePath"); append(bytes, uint32_t{3}); }
+        append_text(bytes, "compiled"); append(bytes, uint32_t{2});
+    }
+    append(bytes, uint8_t{0});
+    if (with_path) append_text(bytes, path);
+    append(bytes, uint32_t{4});
+    const char body[] = "new";
+    bytes.insert(bytes.end(), body, body + sizeof(body));
+    return bytes;
+}
+void reader_retry() {
+    Files files;
+    const auto complete = encoded_script(true, true, "new-path.nut");
+    const auto complete_file = files.save(complete, complete.size());
+    for (bool guarded : {false, true}) {
+        for (size_t length = 0; length < complete.size(); ++length) {
+            Script target;
+            target.bytes("keep", 5, 5);
+            target.record.compiled = 1; target.record.dirty = 1;
+            kinoko::legacy::StringView(&target.record.file_name).assign("previous-owned-path.nut", 23);
+            std::array<unsigned char, sizeof(ScriptTextRecord)> before;
+            std::memcpy(before.data(), &target.record, before.size());
+            const auto truncated = files.save(complete, length);
+            require(read_file(target, truncated, guarded) == 0, "reject every truncated record, including successful short virtual reads");
+            require(std::memcmp(before.data(), &target.record, before.size()) == 0,
+                "failed read preserves original payload pointer, size, flags, path owner and callback storage");
+            expect_text(target, "keep");
+            require(read_file(target, complete_file, guarded) == 1, "same object accepts a complete retry");
+            expect_text(target, "new");
+            require(target.record.compiled == 0 && target.record.dirty == 1 &&
+                std::strcmp(kinoko::legacy::StringView(&target.record.file_name).data(), "new-path.nut") == 0,
+                "successful retry publishes metadata and payload together");
+        }
+    }
+    // A rejected replacement schema must not poison the next compact record.
+    const auto replacement = encoded_script(true, false, "");
+    const auto replacement_file = files.save(replacement, replacement.size());
+    const auto compact = encoded_script(false, true, "compact-path.nut");
+    const auto compact_file = files.save(compact, compact.size());
+    const auto compact_replacement = encoded_script(false, false, "");
+    const auto compact_replacement_file = files.save(compact_replacement, compact_replacement.size());
+    for (bool guarded : {false, true}) {
+        Script target;
+        require(read_file(target, complete_file, guarded) == 1, "seed shared two-property schema");
+        const auto short_payload = files.save(replacement, replacement.size() - 1);
+        require(read_file(target, short_payload, guarded) == 0, "reject replacement schema with truncated payload");
+        require(read_file(target, compact_file, guarded) == 1, "compact retry reuses last successful schema");
+        require(std::strcmp(kinoko::legacy::StringView(&target.record.file_name).data(), "compact-path.nut") == 0,
+            "failed replacement did not remove the filePath descriptor");
+        require(read_file(target, replacement_file, guarded) == 1 &&
+            read_file(target, compact_replacement_file, guarded) == 1,
+            "successful schema replacement remains reusable for compact records");
+        require(std::strcmp(kinoko::legacy::StringView(&target.record.file_name).data(), "compact-path.nut") == 0,
+            "omitted properties retain their previous native values");
+    }
+    Script target;
+    require(read_file(target, complete_file, false) == 1, "restore schema before properties-only failure");
+    const size_t replacement_header = replacement.size() - 1 - 4 - 4;
+    const auto short_properties = files.save(replacement, replacement_header);
+    require(read_file(target, short_properties, false, true) == 0 && read_file(target, compact_file, false) == 1,
+        "properties-only entry also keeps the previous schema after a short value read");
+}
 }
 extern "C" int32_t kinoko_act_script_output_compiled() { ++output_mode_reads; return output_mode; }
 extern "C" void kinoko_trace(const char*) {}
 extern "C" void kinoko_trace_i32(const char*, int32_t) {}
 int main() {
     try {
-        payload_boundaries(); clone_semantics(); invalid_extent(); writer_retry();
+        payload_boundaries(); clone_semantics(); invalid_extent(); writer_retry(); reader_retry();
         std::puts("ACT script text contract passed");
         return 0;
     } catch (const std::exception& error) {

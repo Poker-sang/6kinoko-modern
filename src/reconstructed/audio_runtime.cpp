@@ -84,6 +84,7 @@ struct BgmTrack {
     uint32_t play_offset = 0;
     uint32_t buffered_bytes = 0;
     uint32_t start_time = 0;
+    bool start_pending = false; // A wrapped deadline of zero is still scheduled.
     int source_ended = 0;
     int looping = 0;
     int started = 0;
@@ -92,6 +93,7 @@ struct BgmTrack {
     float fade_to = 0;
     uint32_t fade_started = 0;
     uint32_t fade_duration = 0;
+    bool fade_waiting = false;
     int playing = 0;
     bool retire_after_fade = false;
     bool retirement_requested = false;
@@ -926,10 +928,22 @@ static void kinoko_bgm_apply_track_volume(float gain)
         kinoko_bgm_apply_state_volume(&track, track.volume);
 }
 
+// Audio delays/durations use signed millisecond arguments. Compare deadlines
+// within that half-range by elapsed ticks so uint32_t clock rollover is benign.
+static bool audio_tick_after(uint32_t now, uint32_t deadline) {
+    const uint32_t elapsed = now - deadline;
+    return elapsed != 0 && elapsed <= INT32_MAX;
+}
 // 409C12..409CE6: ordinary fades never imply release, even at zero gain.
 static void update_track_fade(BgmTrack& track, uint32_t now) {
     if (!track.buffer || !track.fade_duration || track.retirement_requested ||
-        track.start_time || now <= track.fade_started) return;
+        track.start_pending) return;
+    if (track.fade_waiting) {
+        if (!audio_tick_after(now, track.fade_started)) return;
+        track.fade_waiting = false;
+    }
+    // Once running, retain the full elapsed range: polling can step beyond
+    // INT32_MAX when finishing the longest supported fade.
     const uint32_t elapsed = now - track.fade_started;
     if (elapsed >= track.fade_duration) {
         kinoko_bgm_apply_state_volume(&track, track.fade_to);
@@ -970,6 +984,7 @@ static void kinoko_bgm_begin_fade_locked(BgmTrack *track,
     track->fade_to = target;
     track->fade_started = kinoko_clock_milliseconds() + start_delay;
     track->fade_duration = duration;
+    track->fade_waiting = true;
 }
 
 static void kinoko_bgm_begin_fade(uint32_t duration, float target)
@@ -1214,6 +1229,7 @@ static void kinoko_bgm_process_pending_locked(void)
         buffer->ready = 1;
         track = &g_kinoko_bgm_track;
         track->start_time = buffer->start_time;
+        track->start_pending = buffer->playback_state == 0;
         kinoko_audio_list_push(
             g_kinoko_audio_manager_state.active.head, handle);
     }
@@ -1224,6 +1240,22 @@ static void kinoko_bgm_start_track(BgmTrack* track) {
     if (!track->buffer->seek(0)) return;
     if (track->buffer->play(true)) {
         track->started=track->playing=1;track->play_offset=0;
+    }
+}
+
+static void start_due_track(BgmTrack& track, uint32_t now) {
+    if (track.started ||
+        (track.start_pending && !audio_tick_after(now, track.start_time))) return;
+    // A long playback delay may span the fade's intended start. Compare the
+    // two scheduled deadlines before clearing the pending playback state.
+    const bool fade_waited = track.start_pending &&
+        !audio_tick_after(track.fade_started, track.start_time);
+    kinoko_bgm_start_track(&track);
+    track.start_time = 0;
+    track.start_pending = false;
+    if (fade_waited || audio_tick_after(now, track.fade_started)) {
+        track.fade_started = now;
+        track.fade_waiting = true;
     }
 }
 
@@ -1248,11 +1280,7 @@ static void kinoko_bgm_service_track(BgmTrack *track)
     }
     if (!track->started) {
         const uint32_t now = kinoko_clock_milliseconds();
-        if (track->start_time == 0 || now > track->start_time) {
-            kinoko_bgm_start_track(track);
-            track->start_time = 0;
-            if (track->fade_started < now) track->fade_started = now;
-        }
+        start_due_track(*track, now);
         if (!track->started)
             return;
     }
@@ -1502,11 +1530,11 @@ static int32_t prepare_playback_request(ManagerRecord* this_ptr,
     return 1;
 }
 
-static int32_t schedule_playback_start(ManagerRecord* this_ptr,
+// Caller holds the audio lock; the complete schedule uses one clock sample.
+static int32_t schedule_playback_start_at(ManagerRecord* this_ptr,
                                           int32_t handle,
-                                          int32_t delay)
+                                          int32_t delay, uint32_t now)
 {
-    CriticalLock lock(&audio_workers.lock);
     BufferRecord* buffer;
     BgmTrack *track;
     uint32_t start_time;
@@ -1523,22 +1551,30 @@ static int32_t schedule_playback_start(ManagerRecord* this_ptr,
     track = kinoko_bgm_find_track((uint32_t)handle);
     buffer->playback_state = 0;
     if (delay != 0) {
-        start_time = kinoko_clock_milliseconds() + (uint32_t)delay;
+        start_time = now + (uint32_t)delay;
         buffer->start_time = start_time;
-        if (track != NULL)
+        if (track != NULL) {
             track->start_time = start_time;
+            track->start_pending = true;
+        }
     } else {
         if (track != NULL &&
             buffer->ready != 0) {
             track->start_time = 0;
+            track->start_pending = false;
             kinoko_bgm_start_track(track);
         } else {
-            start_time = kinoko_clock_milliseconds();
+            start_time = now;
             buffer->start_time = start_time;
         }
     }
 
     return 1;
+}
+
+static int32_t schedule_playback_start(ManagerRecord* manager, int32_t handle, int32_t delay) {
+    CriticalLock lock(&audio_workers.lock);
+    return schedule_playback_start_at(manager, handle, delay, kinoko_clock_milliseconds());
 }
 
 static int32_t fade_out_playback(ManagerRecord* this_ptr,

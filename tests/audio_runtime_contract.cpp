@@ -20,6 +20,7 @@ int critical_section_identity{};
 using Buffer = AudioTestBuffer;
 static_assert(!std::is_copy_constructible_v<BgmTrack>);
 static_assert(std::is_nothrow_move_constructible_v<BgmTrack>);
+static_assert(sizeof(BgmTrack::start_time) == 4);
 }
 
 extern "C" {
@@ -162,6 +163,107 @@ int main() {
         kinoko_bgm_release_state(&track);
     }
     CHECK(fade_buffer.releases == 1);
+
+    // Fades cross tick rollover and retain delayed starts on either side of it.
+    for (const uint32_t fade_start : {0xfffffff0u, 16u}) {
+        for (const bool retire : {false, true}) {
+            Buffer buffer;
+            BgmTrack track;
+            track.buffer = buffer.borrow();
+            track.volume = 1;
+            kinoko_bgm_begin_fade_locked(&track, 64, 0.0f, 0, retire);
+            track.fade_started = fade_start;
+            update_track_fade(track, 0xfffffff0u);
+            CHECK(track.volume == 1 && track.fade_duration == 64);
+            update_track_fade(track, fade_start);
+            CHECK(track.volume == 1 && !track.retirement_requested);
+            update_track_fade(track, fade_start + 32u);
+            CHECK(track.volume == 0.5f && track.fade_duration == 64);
+            update_track_fade(track, fade_start + 64u);
+            CHECK(track.volume == 0 && track.fade_duration == 0);
+            CHECK(track.retirement_requested == retire && buffer.releases == 0);
+            kinoko_bgm_release_state(&track);
+            CHECK(buffer.releases == 1);
+        }
+    }
+
+    // A running maximum-duration fade may skip the exact completion tick.
+    {
+        Buffer buffer;
+        BgmTrack track;
+        track.buffer = buffer.borrow();
+        track.volume = 1;
+        kinoko_bgm_begin_fade_locked(&track, INT32_MAX, 0.0f, 0, true);
+        track.fade_started = 0xfffffff0u;
+        update_track_fade(track, track.fade_started + 1u);
+        update_track_fade(track, track.fade_started + 0x7ffffffeu);
+        CHECK(track.fade_duration == INT32_MAX && !track.retirement_requested);
+        update_track_fade(track, track.fade_started + 0x80000000u);
+        CHECK(track.fade_duration == 0 && track.volume == 0);
+        CHECK(track.retirement_requested && buffer.releases == 0);
+        kinoko_bgm_release_state(&track);
+        CHECK(buffer.releases == 1);
+    }
+
+    // Scheduling preserves the strict-after deadline, including deadline zero.
+    struct StartCase {
+        uint32_t now;
+        int32_t delay;
+        uint32_t fade_start;
+        uint32_t expected_fade_start;
+    };
+    const StartCase starts[]{
+        {100u, 32, 100u, 133u},
+        {0xfffffff0u, 32, 0xfffffff0u, 17u},
+        {0xfffffff0u, 16, 0xfffffff0u, 1u},
+        {1u, INT32_MAX, 1u, 0x80000001u},
+        {0xfffffff0u, 32, 48u, 48u},
+    };
+    auto* start_request = kinoko_audio_handle_lookup(&manager.handles, second);
+    CHECK(start_request);
+    start_request->ready = 1;
+    for (const auto& start : starts) {
+        Buffer buffer;
+        auto& track = g_kinoko_bgm_track;
+        track.buffer = buffer.borrow();
+        track.handle = second;
+        track.volume = 1;
+        kinoko_bgm_begin_fade_locked(&track, 64, 0.0f, 0, false);
+        track.fade_started = start.fade_start;
+        CHECK(schedule_playback_start_at(&manager, second, start.delay, start.now));
+        const uint32_t deadline = start.now + static_cast<uint32_t>(start.delay);
+        CHECK(start_request->start_time == deadline && track.start_pending);
+        start_due_track(track, start.now);
+        update_track_fade(track, start.now);
+        CHECK(!track.started && buffer.plays == 0 && track.volume == 1);
+        start_due_track(track, deadline);
+        update_track_fade(track, deadline);
+        CHECK(!track.started && buffer.plays == 0 && track.volume == 1);
+        start_due_track(track, deadline + 1u);
+        CHECK(track.started && track.playing && buffer.plays == 1);
+        CHECK(!track.start_pending && track.start_time == 0);
+        CHECK(track.fade_started == start.expected_fade_start);
+        start_due_track(track, deadline + 2u);
+        CHECK(buffer.plays == 1);
+        update_track_fade(track, deadline + 1u);
+        CHECK(track.volume == 1);
+        update_track_fade(track, start.expected_fade_start + 32u);
+        CHECK(track.volume == 0.5f);
+        kinoko_bgm_release_state(&track);
+        CHECK(buffer.releases == 1);
+    }
+    {
+        Buffer buffer;
+        auto& track = g_kinoko_bgm_track;
+        track.buffer = buffer.borrow();
+        track.handle = second;
+        CHECK(schedule_playback_start_at(&manager, second, 16, 0xfffffff0u));
+        CHECK(track.start_pending && track.start_time == 0 && buffer.plays == 0);
+        CHECK(schedule_playback_start_at(&manager, second, 0, 0xfffffffeu));
+        CHECK(track.started && !track.start_pending && buffer.plays == 1);
+        kinoko_bgm_release_state(&track);
+        CHECK(buffer.releases == 1);
+    }
 
     // Retired playback leaves the active queue before the loader frees its owner.
     Buffer retired_buffer;

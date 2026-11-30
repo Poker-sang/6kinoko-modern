@@ -2,7 +2,6 @@
 #include "kinoko/string_runtime.hpp"
 #include "kinoko/act_ownership.hpp"
 #include "kinoko/act_document_association.hpp"
-#include "kinoko/act_script_payload.hpp"
 #include "kinoko/act_layout_records.hpp"
 #include "kinoko/act_map_records.hpp"
 #include "kinoko/act_key_records.hpp"
@@ -73,36 +72,6 @@ int32_t kinoko_act_read_u32(KinokoArchiveReader* reader_ptr, uint32_t *value)
 {
     return kinoko_reader_read_exact(reader_ptr, value, sizeof(*value));
 }
-
-int32_t kinoko_act_load_script(void* object_ptr, KinokoArchiveReader* reader_ptr)
-{
-    if (!kinoko_act_read_script_properties((void*)(uintptr_t)(object_ptr), reader_ptr)) {
-        kinoko_trace("act:script-properties-failed");
-        return 0;
-    }
-    uint32_t raw_size = 0;
-    if (!kinoko_act_read_u32(reader_ptr, &raw_size) || raw_size > 0x1000000u) {
-        kinoko_trace("act:script-size-failed");
-        return 0;
-    }
-    auto raw_data = std::unique_ptr<unsigned char, decltype(&std::free)>(
-        static_cast<unsigned char *>(std::malloc(raw_size ? raw_size : 1u)), &std::free);
-    if (!raw_data) {
-        kinoko_trace("act:script-alloc-failed");
-        return 0;
-    }
-    if (raw_size && !kinoko_reader_read_exact(reader_ptr, raw_data.get(), raw_size)) {
-        kinoko_trace("act:script-data-failed");
-        return 0;
-    }
-    kinoko::act::ScriptPayloadView script(object_ptr);
-    std::free(script.get(&kinoko::act::ScriptPayloadRecord::bytes));
-    script.set(&kinoko::act::ScriptPayloadRecord::bytes, static_cast<void *>(raw_data.release()));
-    script.set(&kinoko::act::ScriptPayloadRecord::size, raw_size);
-    script.set(&kinoko::act::ScriptPayloadRecord::loaded, uint8_t{1});
-    return 1;
-}
-
 
 KinokoActLayout* kinoko_construct_c2dlayout(KinokoActLayout* layout) {
     if (!layout) return 0;

@@ -3,6 +3,7 @@
 #include "kinoko/act_layer_storage.hpp"
 #include "kinoko/file_io_layout.h"
 #include "kinoko/act_host.h"
+#include "kinoko/diagnostics.h"
 #include "kinoko/act_script_payload.hpp"
 #include "kinoko/legacy_abi.h"
 #include "kinoko/memory_access.hpp"
@@ -10,18 +11,19 @@
 #include "kinoko/legacy_method_entries.h"
 #include "kinoko/upstream_bindings.hpp"
 #include <sqstdaux.h>
-#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
-#include <vector>
 
 namespace {
 // 415E20 registers these native members. 4175F0 updates the read schema;
 // omitted properties keep their native values, unknown/mismatched ones consume
 // their serialized values without assigning them. std::map supplies key order.
-std::map<std::string, uint32_t> script_schema{{"compiled",2}, {"filePath",3}};
+using ScriptSchema = std::map<std::string, uint32_t>;
+ScriptSchema script_schema{{"compiled",2}, {"filePath",3}};
 // 4175F0's stream has a vtable at +0, transfer at slot +12 and seek at +20.
 bool transfer(KinokoArchiveReader* stream, void* bytes, uint32_t size) {
     return stream && (stream->methods->transfer(stream, nullptr,bytes,size)&0xff)!=0;
@@ -30,11 +32,24 @@ template<class T> bool transfer(KinokoArchiveReader* stream, T& value) { return 
 int32_t seek(KinokoArchiveReader* writer, int32_t offset, int32_t origin) {
     return static_cast<int32_t>(writer->methods->seek(writer, nullptr,offset,origin));
 }
-bool read_string(KinokoArchiveReader* reader, std::string& value, uint32_t maximum) {
+using ReadBytes = bool (*)(KinokoArchiveReader*, void*, uint32_t);
+bool read_virtual(KinokoArchiveReader* reader, void* bytes, uint32_t size) {
+    if (!reader || !reader->methods || !reader->methods->transfer || !transfer(reader, bytes, size)) return false;
+    // File Read succeeds even at EOF. Production readers expose the count;
+    // older complete-transfer fixture streams may omit that optional slot.
+    return !reader->methods->transferred || reader->methods->transferred(reader, nullptr) == size;
+}
+bool read_guarded(KinokoArchiveReader* reader, void* bytes, uint32_t size) {
+    return !size || kinoko_reader_read_exact(reader, bytes, size) != 0;
+}
+template<class T> bool read_value(ReadBytes read, KinokoArchiveReader* reader, T& value) {
+    return read(reader, &value, sizeof(value));
+}
+bool read_string(ReadBytes read, KinokoArchiveReader* reader, std::string& value, uint32_t maximum) {
     uint32_t length = 0;
-    if (!transfer(reader, length) || length > maximum) return false;
+    if (!read_value(read, reader, length) || length > maximum) return false;
     value.resize(length);
-    return !length || transfer(reader, value.data(), length);
+    return !length || read(reader, value.data(), length);
 }
 bool write_string(KinokoArchiveReader* writer, const char* text, uint32_t length) {
     return transfer(writer, length) && (!length || transfer(writer, const_cast<char*>(text), length));
@@ -43,59 +58,103 @@ SQInteger write_bytecode(SQUserPointer context, SQUserPointer bytes, SQInteger s
     return transfer(static_cast<KinokoArchiveReader*>(context), bytes, size) ? size : 0;
 }
 void quiet_print(HSQUIRRELVM, const SQChar*, ...) {}
+
+struct PendingProperties {
+    std::optional<ScriptSchema> schema;
+    std::optional<uint8_t> compiled;
+    kinoko::legacy::StringRecord path{{}, 0, kinoko::legacy::StringView::inline_capacity};
+    bool has_path = false;
+    ~PendingProperties() { kinoko::legacy::StringView(&path).destroy(); }
+    void publish(void* script) noexcept {
+        const kinoko::act::ScriptStorageView output(script);
+        if (has_path) {
+            kinoko::legacy::StringView(output.bytes(&kinoko::act::ScriptStorageRecord::file_name)).destroy();
+            output.set(&kinoko::act::ScriptStorageRecord::file_name, path);
+            path = {}; // The script now owns the string.
+        }
+        if (compiled) output.set(&kinoko::act::ScriptStorageRecord::compiled, *compiled);
+        if (schema) script_schema.swap(*schema);
+    }
+};
+bool read_properties(KinokoArchiveReader* reader, ReadBytes read, PendingProperties& pending) {
+    uint8_t has_schema = 1;
+    if (!read_value(read, reader, has_schema)) return false;
+    if (has_schema) {
+        uint32_t count = 0;
+        if (!read_value(read, reader, count) || count > 1024) return false;
+        pending.schema.emplace();
+        for (uint32_t i = 0; i < count; ++i) {
+            std::string name;
+            uint32_t type = 0;
+            if (!read_string(read, reader, name, 4096) || !read_value(read, reader, type) || type > 3) return false;
+            (*pending.schema)[name] = type;
+        }
+    }
+    for (const auto& entry : pending.schema ? *pending.schema : script_schema) {
+        if (entry.second == 3) {
+            std::string text;
+            if (!read_string(read, reader, text, 0x100000)) return false;
+            if (entry.first == "filePath") {
+                const kinoko::legacy::StringView path(&pending.path);
+                path.assign(text.data(), static_cast<uint32_t>(text.size()));
+                if (path.length() != text.size()) return false;
+                pending.has_path = true;
+            }
+        } else if (entry.second == 2) {
+            uint8_t value = 0;
+            if (!read_value(read, reader, value)) return false;
+            if (entry.first == "compiled") pending.compiled = value;
+        } else {
+            uint32_t ignored = 0;
+            if (!read_value(read, reader, ignored)) return false;
+        }
+    }
+    return true;
+}
+int read_script(void* script, KinokoArchiveReader* reader, ReadBytes read, bool diagnose) {
+    const char* failure = "act:script-properties-failed";
+    const auto fail = [&] { if (diagnose) kinoko_trace(failure); return 0; };
+    try {
+        PendingProperties pending;
+        if (!script || !reader || !read_properties(reader, read, pending)) return fail();
+        failure = "act:script-size-failed";
+        uint32_t size = 0;
+        if (!read_value(read, reader, size) || size > 0x1000000) return fail();
+        failure = "act:script-alloc-failed";
+        std::unique_ptr<void, decltype(&std::free)> bytes(std::calloc(1, size ? size : 1), &std::free);
+        if (!bytes) return fail();
+        failure = "act:script-data-failed";
+        if (size && !read(reader, bytes.get(), size)) return fail();
+        // A complete record owns both its format metadata and its bytes. Keep
+        // the previous object and reusable schema intact until this point.
+        const kinoko::act::ScriptPayloadView payload(script);
+        pending.publish(script);
+        std::free(payload.get(&kinoko::act::ScriptPayloadRecord::bytes));
+        payload.set(&kinoko::act::ScriptPayloadRecord::bytes, bytes.release());
+        payload.set(&kinoko::act::ScriptPayloadRecord::size, size);
+        payload.set(&kinoko::act::ScriptPayloadRecord::loaded, uint8_t{1});
+        return 1;
+    } catch (...) { return fail(); }
+}
 }
 
 extern "C" int32_t kinoko_act_read_script_properties(void* script, KinokoArchiveReader* reader) {
     if (!script || !reader) return 0;
     try {
-        uint8_t has_schema = 1;
-        if (!transfer(reader, has_schema)) return 0;
-        if (has_schema) {
-            uint32_t count = 0;
-            if (!transfer(reader, count) || count > 1024) return 0;
-            std::map<std::string, uint32_t> incoming;
-            for (uint32_t i = 0; i < count; ++i) {
-                std::string name;
-                uint32_t type = 0;
-                if (!read_string(reader, name, 4096) || !transfer(reader, type) || type > 3) return 0;
-                incoming[name] = type;
-            }
-            script_schema = std::move(incoming);
-        }
-        for (const auto& entry : script_schema) {
-            if (entry.second == 3) {
-                std::string text;
-                if (!read_string(reader, text, 0x100000)) return 0;
-                if (entry.first == "filePath")
-                    kinoko::legacy::StringView(kinoko::act::ScriptStorageView(script).bytes(&kinoko::act::ScriptStorageRecord::file_name)).assign(text.data(), static_cast<uint32_t>(text.size()));
-            } else if (entry.second == 2) {
-                uint8_t value;
-                if (!transfer(reader, value)) return 0;
-                if (entry.first == "compiled") kinoko::act::ScriptPayloadView(script).set(&kinoko::act::ScriptPayloadRecord::compiled, value);
-            } else {
-                uint32_t ignored;
-                if (!transfer(reader, ignored)) return 0;
-            }
-        }
+        PendingProperties pending;
+        if (!read_properties(reader, read_virtual, pending)) return 0;
+        pending.publish(script);
         return 1;
     } catch (...) { return 0; }
 }
 
+extern "C" int32_t kinoko_act_load_script(void* script, KinokoArchiveReader* reader) {
+    return read_script(script, reader, read_guarded, true);
+}
+
 extern "C" int32_t __fastcall kinoko_method_read_act_script(void* script, void*, KinokoArchiveReader** holder, int32_t version) {
     if (!script || !holder || version != 1) return 0;
-    const auto reader = *holder;
-    if (!kinoko_act_read_script_properties((void*)(uintptr_t)(script), reader)) return 0;
-    uint32_t size = 0;
-    if (!transfer(reader, size) || size > 0x1000000) return 0;
-    void* bytes = std::calloc(1, size ? size : 1);
-    if (!bytes) return 0;
-    kinoko::act::ScriptPayloadView payload(script);
-    std::free(payload.get(&kinoko::act::ScriptPayloadRecord::bytes));
-    payload.set(&kinoko::act::ScriptPayloadRecord::bytes, bytes);
-    payload.set(&kinoko::act::ScriptPayloadRecord::size, size);
-    if (size && !transfer(reader, bytes, size)) return 0;
-    payload.set(&kinoko::act::ScriptPayloadRecord::loaded, uint8_t{1});
-    return 1;
+    return read_script(script, *holder, read_virtual, false);
 }
 
 extern "C" int32_t __fastcall kinoko_method_write_act_script(void* script, void*, KinokoArchiveReader* writer) {
