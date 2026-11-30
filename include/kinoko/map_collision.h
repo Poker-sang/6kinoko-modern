@@ -29,8 +29,7 @@ int32_t kinoko_collision_reset(KinokoCollisionState *state, KinokoActorManager *
 uint32_t kinoko_collision_chip_flags(KinokoCollisionState *state, KinokoActor *actor);
 int32_t kinoko_collision_has_chip(KinokoCollisionState *state, KinokoActor *actor,
     float left, float top, float right, float bottom);
-int32_t kinoko_collision_event_at_point(KinokoMapManager *manager,
-    int32_t x, int32_t y, uint32_t layer_index, int32_t *count);
+int32_t kinoko_collision_event_at_actor(KinokoMapManager *manager, KinokoActor *actor, uint32_t layer_index);
 void kinoko_actor_refresh_collision_bounds(KinokoActor *actor);
 int32_t kinoko_actor_move(KinokoCollisionState *state, KinokoActor *actor, float dx, float dy);
 int32_t kinoko_actor_update_motion(KinokoCollisionState *state, KinokoActor *actor);

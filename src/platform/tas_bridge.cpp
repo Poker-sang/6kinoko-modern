@@ -57,8 +57,8 @@ EditPlan edits;
 void (*flush_handler)()=nullptr;
 const auto& directory(){return runtime::options().tas_dir;}
 bool replace(const std::filesystem::path& temporary,const std::filesystem::path& destination) {
-    // Same-directory publication. Readers open with delete sharing and retry a missing mailbox.
-    std::error_code ec;std::filesystem::remove(destination,ec);ec.clear();
+    // Readers can keep the previous complete file until the rename succeeds.
+    std::error_code ec;
     std::filesystem::rename(temporary,destination,ec);return !ec;
 }
 void publish(uint64_t frames,uint64_t total,const char* state) {

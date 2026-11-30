@@ -9,6 +9,7 @@ namespace {
 constexpr char magic[8]={'K','I','N','O','R','P','L','1'};
 constexpr size_t payload_size=191;
 constexpr size_t header_size=8+4+4+64;
+constexpr size_t frame_size=1+8+payload_size+8; // tag, index, payload, checksum
 using Bytes=std::vector<uint8_t>;
 void require(bool ok,const char* message) {if(!ok)throw std::runtime_error(message);}
 void put(Bytes& out,uint64_t n,int size) {for(int i=0;i<size;++i)out.push_back(static_cast<uint8_t>(n>>(8*i)));}
@@ -22,6 +23,14 @@ void write(std::ostream& out,const Bytes& bytes) {
 }
 Bytes read(std::istream& in,size_t size) {
     Bytes bytes(size);in.read(reinterpret_cast<char*>(bytes.data()),size);require(bool(in),"Truncated replay (recording was not finalized)");return bytes;
+}
+void write_footer(std::ostream& out, uint64_t count, uint64_t chain) {
+    Bytes footer{0};
+    put(footer, count, 8);
+    put(footer, chain, 8);
+    write(out, footer);
+    out.flush();
+    require(bool(out), "Cannot finalize replay");
 }
 Bytes encode(const Frame& f) {
     Bytes b;
@@ -71,15 +80,19 @@ void Writer::append(const Frame& f) {
     chain_=hash(b,chain_);++count_;
 }
 void Writer::finish() {
-    require(!finished_,"Replay already finalized");Bytes footer{0};put(footer,count_,8);put(footer,chain_,8);
-    write(out_,footer);out_.flush();require(bool(out_),"Cannot finalize replay");finished_=true;
+    require(!finished_,"Replay already finalized");
+    write_footer(out_, count_, chain_);
+    finished_=true;
 }
 void Writer::snapshot(std::istream& prefix,std::ostream& destination) {
     require(!finished_,"Replay already finalized");out_.flush();require(bool(out_),"Cannot flush replay snapshot");
-    uint64_t remaining=80+count_*208;
-    while(remaining){auto block=read(prefix,size_t(std::min<uint64_t>(remaining,65536)));write(destination,block);remaining-=block.size();}
-    Bytes footer{0};put(footer,count_,8);put(footer,chain_,8);write(destination,footer);
-    destination.flush();require(bool(destination),"Cannot finalize replay snapshot");
+    uint64_t remaining=header_size+count_*frame_size;
+    while (remaining) {
+        auto block=read(prefix,size_t(std::min<uint64_t>(remaining,65536)));
+        write(destination,block);
+        remaining-=block.size();
+    }
+    write_footer(destination, count_, chain_);
 }
 Reader::Reader(std::istream& in,const std::string& identity):in_(in) {
     identity_ok(identity);header(in_,identity);uint64_t chain=14695981039346656037ull;

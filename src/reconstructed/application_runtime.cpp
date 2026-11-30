@@ -133,7 +133,8 @@ bool initialize(const Configuration& configuration) {
     }
     if (!initialize_input_audio(configuration)) return false;
     state.statistics_time = kinoko_clock_milliseconds();
-    if (configuration.manager) configuration.manager->methods->initialize(configuration.manager, nullptr);
+    if (configuration.manager && !configuration.manager->methods->initialize(configuration.manager, nullptr))
+        return false;
     if (configuration.transition) configuration.transition->methods->initialize(configuration.transition, nullptr);
     state.requested_scene = configuration.initial_scene;
     state.current_scene = -1;
@@ -310,12 +311,12 @@ extern "C" int kinoko_application_run(int show_command) {
             "Cannot access the executable directory.", nullptr);
         return 1;
     }
-    for(const char* archive : {"6kinoko_a.dat","6kinoko_b.dat","6kinoko_c.dat"}) {
-        SDL_PathInfo info{};
-        if(!SDL_GetPathInfo(archive,&info) || info.type!=SDL_PATHTYPE_FILE || info.size==0) {
-            char message[256];std::snprintf(message,sizeof(message),"Place the original %s beside the game executable.",archive);
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Missing game data",message,nullptr);return 1;
-        }
+    if (const char* archive = kinoko_application_open_archives()) {
+        char message[256];
+        std::snprintf(message, sizeof(message),
+            "Cannot read the index of %s. Place the original DAT beside the game executable.", archive);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game data error", message, nullptr);
+        return 1;
     }
     // SDL expects UTF-8; the inherited title accessor contains CP932 bytes.
     auto& platform = kinoko::platform::host();
@@ -354,23 +355,23 @@ extern "C" int kinoko_application_run(int show_command) {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Mod session","Use the Mod launcher with an isolated save directory. Mod replay integration is not available yet.",nullptr);platform.close();return 1;
         }
     }
-    if(!kinoko_replay_start()) {kinoko_replay_finish();platform.close();return 1;}
+    if(!kinoko_replay_start()) {kinoko_replay_finish(false);platform.close();return 1;}
     Configuration config;
     config.manager = kinoko::game::create_manager();
-    kinoko_application_open_archives();
-    if (!config.manager || !initialize(config)) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Error",u8"初期化失敗",platform.window());
-    else if(!kinoko::mods::startup_error().empty())
+    const bool initialized = config.manager && initialize(config);
+    if(!kinoko::mods::startup_error().empty())
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Mod script failed",kinoko::mods::startup_error().c_str(),platform.window());
+    else if (!initialized) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Error",u8"初期化失敗",platform.window());
     else message_loop();
 #ifdef _WIN32
     stop_move_frames(window);
 #endif
     kinoko::tas::shutdown();
     kinoko_application_shutdown();
-    kinoko_replay_finish();
+    const bool succeeded = kinoko_replay_finish(initialized);
 #ifdef _WIN32
     SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(sdl_window_proc));
 #endif
     platform.close();
-    return kinoko::mods::startup_error().empty()?0:1;
+    return succeeded ? 0 : 1;
 }

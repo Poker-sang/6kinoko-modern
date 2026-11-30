@@ -2,7 +2,7 @@
 #include "kinoko/input_actions.hpp"
 struct KinokoInputManager;
 bool kinoko_replay_start();
-void kinoko_replay_finish();
+bool kinoko_replay_finish(bool game_started = true);
 bool kinoko_replay_begin_frame();
 void kinoko_replay_end_frame();
 void kinoko_replay_input(KinokoInputManager*,kinoko::input::Frame&);

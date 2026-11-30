@@ -33,6 +33,10 @@ int main() {
     controller.axes[0]=-500;controller.axes[1]=500;controller.buttons[0]=0;
     kinoko_input_device_update(&device,nullptr);
     CHECK(s.counts[0]==0 && s.counts[1]==0 && s.released[0] && s.released[1] && s.released[2]);
+    a.buttons[0]=31; a.buttons[1]=32; a.buttons[2]=255;
+    controller.buttons[31]=1; s.counts[3]=7; s.counts[4]=9;
+    kinoko_input_device_update(&device,nullptr);
+    CHECK(s.counts[2]==1 && s.counts[3]==7 && s.counts[4]==9);
     auto before=s;available=false;kinoko_input_device_update(&device,nullptr);
     CHECK(std::memcmp(&before,&s,sizeof(s))==0);
     a.id=254;kinoko_input_device_update(&device,nullptr);

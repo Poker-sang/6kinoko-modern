@@ -4,6 +4,7 @@
 #include "kinoko/actor_methods.h"
 #include "kinoko/collision_records.hpp"
 #include "kinoko/map_layout_records.hpp"
+#include "kinoko/map_manager_records.hpp"
 #include "kinoko/map_containers.h"
 #include "kinoko/act_runtime.h"
 #include "kinoko/native_buffer.h"
@@ -83,8 +84,7 @@ kinoko_mcd_chip* kinoko_mcd_find_chip(kinoko_mcd_data*,uint32_t id) { return id=
 KinokoActor* kinoko_actor_create_collision_proxy(KinokoActorManager*) { std::abort(); }
 int32_t kinoko_actor_reset_priority(KinokoActor*,int32_t) { std::abort(); }
 void kinoko_actor_set_collision_parent(KinokoActor*,KinokoActor* parent) { selected_parent=parent; }
-uint32_t kinoko_map_event_count(KinokoMapManager*) { return 0; }
-KinokoActLayout* kinoko_map_event_at(KinokoMapManager*,uint32_t) { return nullptr; }
+unsigned char kinoko_map_render_layer_methods_storage;
 }
 
 int main() {
@@ -157,5 +157,25 @@ int main() {
     CHECK(kinoko_collision_query_actor_map(fixture.collision(),fixture.layouts[8],actor(fixture.rider),8,&count));
     CHECK(count==2 && fixture.state.hits.begin[0].layout==&pair[0] && fixture.state.hits.begin[1].layout==&pair[1]);
     CHECK(fixture.rider.chip_cache_storage==event_cache);
-    std::puts("PASS: visible map support ownership, actor hits, and overflow scan hints");
+    kinoko::map::ManagerRecord events{};
+    auto* manager = reinterpret_cast<KinokoMapManager*>(&events);
+    kinoko_map_containers_construct(manager);
+    for (auto* layout : fixture.layouts) kinoko_map_append_event(manager, layout);
+    alignas(ActorRecord) std::array<unsigned char, sizeof(ActorRecord) + sizeof(int32_t)> bytes{};
+    auto* subject = reinterpret_cast<KinokoActor*>(bytes.data());
+    const kinoko::actor::ActorView view(subject);
+    view.set(&ActorRecord::x, 12.25f);
+    view.set(&ActorRecord::y, 16.75f);
+    CHECK(kinoko_collision_event_at_actor(manager, subject, 7) == 0);
+    int32_t eighth_count = 0;
+    std::memcpy(&eighth_count, view.bytes(&ActorRecord::chip_cache_storage) + 7 * sizeof(int32_t), sizeof(eighth_count));
+    CHECK(events.last_id == 7 && eighth_count == 1);
+    const auto after_eighth = bytes;
+    events.last_id = -1;
+    CHECK(kinoko_collision_event_at_actor(manager, subject, 8) == 0);
+    CHECK(events.last_id == 7 && bytes == after_eighth);
+    CHECK(kinoko_collision_event_at_actor(manager, subject, UINT32_MAX) == 0);
+    CHECK(events.last_id == -1 && bytes == after_eighth);
+    kinoko_map_containers_destroy(manager);
+    std::puts("PASS: visible map support ownership, actor hits, and collision and event layers beyond eight");
 }

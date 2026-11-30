@@ -27,12 +27,17 @@ extern "C" int32_t __fastcall kinoko_method_update_string_layout(KinokoStringLay
     if(text.rebuild) { kinoko_string_rebuild_queue(layout);text.rebuild = uint8_t{0}; }
     StringView pending(&text.pending),displayed(&text.text);
     // Original consumes pending multibyte characters before visibility testing.
-    while(pending.length()) {
-        const auto bytes=static_cast<uint32_t>(kinoko::text::next(pending.data())-pending.data());
-        char character[8]{};kinoko::copy_bytes(character,sizeof(character),pending.data(),bytes);
-        kinoko_string_add_character(layout, character);
-        displayed.append(character,static_cast<uint32_t>(std::strlen(character)));
-        pending.assign(pending,bytes,UINT32_MAX);
+    if(pending.length()) {
+        const char* cursor=pending.data();
+        while(*cursor) {
+            const char* next=kinoko::text::next(cursor);
+            char character[8]{};
+            std::memcpy(character,cursor,static_cast<size_t>(next-cursor));
+            kinoko_string_add_character(layout,character);
+            cursor=next;
+        }
+        displayed.append(pending.data(),static_cast<uint32_t>(cursor-pending.data()));
+        pending.assign("",0);
     }
     const kinoko::map::LayerView owner(layer);
     if(!owner.get(&kinoko::map::LayerRecord::visible)) return 0;

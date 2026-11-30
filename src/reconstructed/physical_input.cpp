@@ -1,6 +1,7 @@
 #include "kinoko/input_service.h"
 #include "kinoko/input_device.h"
 #include <cstring>
+#include <iterator>
 
 extern "C" {
 extern unsigned char kinoko_keyboard_state[256];
@@ -39,9 +40,11 @@ extern "C" intptr_t __fastcall kinoko_input_device_update(KinokoInputDevice* sel
         const auto* axes = state->axes;
         for (int axis = 0; axis < 2; ++axis)
             direction(output, axis, axes[axis] < -500 ? -1 : axes[axis] > 500 ? 1 : 0);
-        for (int index = 0; index < 12; ++index)
-            if (assignment.buttons[index] >= 0)
-                button(output, index, state->buttons[assignment.buttons[index]] != 0);
+        for (int index = 0; index < 12; ++index) {
+            const auto mapped = assignment.buttons[index];
+            if (mapped >= 0 && static_cast<size_t>(mapped) < std::size(state->buttons))
+                button(output, index, state->buttons[mapped] != 0);
+        }
         for (int axis = 0; axis < 6; ++axis)
             output.axes[axis] = static_cast<float>(static_cast<double>(axes[axis]) / 1000.0);
     } else if (id == -1) {

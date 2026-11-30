@@ -21,7 +21,8 @@ using kinoko::legacy::address;
 using kinoko::legacy::pointer;
 namespace {
 int32_t lookup_result = 0;
-int32_t chip_x = 0, chip_y = 0, chip_layer = 0, chip_cache = 0;
+KinokoActor* queried_actor = nullptr;
+uint32_t chip_layer = 0;
 int priority_updates = 0, object_releases = 0;
 std::vector<int32_t> cleanup_order;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "actor model line %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -36,8 +37,8 @@ int32_t kinoko_actor_manager_reindex(KinokoActorManager* manager,KinokoActor* ac
 int32_t kinoko_collision_dispatch_actor(KinokoActorManager*,KinokoActor* actor) { return address(actor); }
 uint32_t kinoko_collision_chip_flags(KinokoCollisionState*,KinokoActor* actor) { return address(actor); }
 int32_t kinoko_collision_has_chip(KinokoCollisionState*,KinokoActor* actor,float,float,float,float) { return address(actor); }
-int32_t kinoko_collision_event_at_point(KinokoMapManager*,int32_t x,int32_t y,uint32_t layer,int32_t* cache) {
-    chip_x=x; chip_y=y; chip_layer=layer; chip_cache=address(cache); return 17;
+int32_t kinoko_collision_event_at_actor(KinokoMapManager*,KinokoActor* actor,uint32_t layer) {
+    queried_actor=actor; chip_layer=layer; return 17;
 }
 void * kinoko_sqplus_object_instance(void * , void * ) { return (void *)(intptr_t)(0); }
 void*  kinoko_sqplus_object_destroy(void * object) { ++object_releases; return (void*)(intptr_t)((int32_t)(intptr_t)(object) + 4); }
@@ -116,8 +117,7 @@ int main() {
     CHECK(actor.view(&ActorRecord::initial).get(&InitialData::chip_flags) == -1);
     CHECK(kinoko_actor_set_chip_bound_type(pointer<KinokoActor>(actor_address), nullptr, 0xffff) == 0xffff);
     CHECK(kinoko_actor_get_chip_id(pointer<KinokoActor>(actor_address), nullptr, 2) == 17);
-    CHECK(chip_x == 10 && chip_y == 20 && chip_layer == 2);
-    CHECK(chip_cache == actor_address + 512 + 2 * sizeof(int32_t));
+    CHECK(queried_actor == pointer<KinokoActor>(actor_address) && chip_layer == 2);
     CHECK(kinoko_actor_reset_priority(pointer<KinokoActor>(actor_address), 42) == actor_address && priority_updates == 1);
     CHECK(actor.get(&ActorRecord::priority) == 42);
     CHECK(kinoko_actor_release(pointer<KinokoActor>(actor_address), nullptr) == 1);

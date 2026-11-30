@@ -6,6 +6,7 @@
 #include "kinoko/map_containers.h"
 #include "kinoko/memory_access.hpp"
 #include "kinoko/native_buffer.h"
+#include <cstring>
 
 namespace {
 using namespace kinoko::collision;
@@ -70,8 +71,8 @@ extern "C" int32_t kinoko_collision_has_chip(KinokoCollisionState *state, Kinoko
     return 0;
 }
 
-extern "C" int32_t kinoko_collision_event_at_point(KinokoMapManager *manager,
-    int32_t x, int32_t y, uint32_t layer_index, int32_t *output_count) {
+extern "C" int32_t kinoko_collision_event_at_actor(KinokoMapManager *manager, KinokoActor *actor,
+    uint32_t layer_index) {
     const uint32_t layer_count = kinoko_map_event_count(manager);
     const kinoko::map::ManagerView result(manager);
     result.set(&ManagerRecord::last_id, int32_t{-1});
@@ -79,13 +80,18 @@ extern "C" int32_t kinoko_collision_event_at_point(KinokoMapManager *manager,
     auto *layout = kinoko_map_event_at(manager, layer_index);
     if (!layout) return 0;
     const LayoutView map(layout);
+    const ActorView receiver(actor);
+    const int32_t x = static_cast<int32_t>(receiver.get(&ActorRecord::x));
+    const int32_t y = static_cast<int32_t>(receiver.get(&ActorRecord::y));
     const int32_t width = map.get(&LayoutRecord::max_chip_width);
     const int32_t height = map.get(&LayoutRecord::max_chip_height);
     PointHits scratch;
     int32_t cached = 0, count = 0;
     if (!kinoko_map_collision_query(scratch.state(), layout, &cached,
         x - width, y - height, x + width, y + height, &count)) return 0;
-    if (output_count) *output_count = count;
+    constexpr auto stored_layers = sizeof(ActorRecord::chip_cache_storage) / sizeof(count);
+    if (layer_index < stored_layers)
+        std::memcpy(receiver.bytes(&ActorRecord::chip_cache_storage) + layer_index * sizeof(count), &count, sizeof(count));
     auto *records = scratch.hits().get(&HitBuffer::begin);
     for (int32_t i = 0; i < count; ++i) {
         const PlacementView placement(const_cast<void *>(records[i].layout));

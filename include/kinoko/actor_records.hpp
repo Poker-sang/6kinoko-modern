@@ -85,8 +85,8 @@ struct ActorRecord {
     Bounds previous_bounds;
     std::uint32_t collision_flags, unknown476;
     std::array<int32_t, 8> collision_scan_cache;
-    // Remaining storage begins with the layer cache. No new bound check or
-    // guessed supported layer count is imposed on the original GetChipID ABI.
+    // GetChipID stores hit counts for the first eight event layers.
+    // Additional registered layers still publish their result in the map manager.
     std::array<unsigned char, 32> chip_cache_storage;
 };
 using native::ControlRecord;

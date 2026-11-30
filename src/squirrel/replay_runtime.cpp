@@ -122,9 +122,9 @@ bool kinoko_replay_start() {
     const bool explicit_paths=!settings.recording.empty() || !settings.playback.empty();
     const char* value=SDL_getenv("KINOKO_REPLAY_MODE");
     if(explicit_paths)value=settings.recording.empty()?"play":"record";
-    if(!value || !*value)return true;
     previous_actions={};previous_legacy={};
     frame_index=0;stopped=false;completed=false;failed=false;pending_error.clear();
+    if(!value || !*value)return true;
     try {
         kinoko::tas::start();
         if(const char* path=SDL_getenv("KINOKO_REPLAY_DETAILS")) {
@@ -178,10 +178,10 @@ bool kinoko_replay_begin_frame() {
                     std::ifstream prefix(options.recording.empty()?options.tas_output:options.recording,std::ios::binary);
                     std::ofstream exported(temporary,std::ios::binary|std::ios::trunc);
                     if(!writer || !prefix || !exported)throw std::runtime_error("Cannot open recording snapshot");
-                    writer->snapshot(prefix,exported);exported.close();
-                    std::error_code error;std::filesystem::remove(destination,error);error.clear();
-                    std::filesystem::rename(temporary,destination,error);
-                    if(error)throw std::runtime_error("Cannot publish recording snapshot: "+error.message());
+                    writer->snapshot(prefix,exported);
+                    exported.close();
+                    if (!exported) throw std::runtime_error("Cannot close recording snapshot");
+                    std::filesystem::rename(temporary,destination);
                     continue;
                 }
                 if(!kinoko::tas::take_control())break;
@@ -238,21 +238,34 @@ void kinoko_replay_end_frame() {
         if(!kinoko::tas::enabled() && mode==Mode::Playback && frame_index==reader->count()){completed=true;stopped=true;quit();}
     }catch(const std::exception& e){fail(e.what());}
 }
-void kinoko_replay_finish() {
+bool kinoko_replay_finish(bool game_started) {
     kinoko::tas::set_flush_handler(nullptr);
-    if(mode!=Mode::Off) {
-    try {
-        if((mode==Mode::Record || kinoko::tas::enabled()) && writer && !failed){writer->finish();completed=true;}
-        note(std::string(completed?"COMPLETED ":failed?"FAILED ":"ABORTED ")+std::to_string(frame_index)+" frames");
-    }catch(const std::exception& e){fail(e.what());}
-    writer.reset();reader.reset();output.close();input.close();status.close();details.close();details_frame=false;
-    kinoko_simulation_enable(0);mode=Mode::Off;kinoko::tas::finish();
+    if (mode != Mode::Off) {
+        try {
+            if (game_started && writer && !failed) {
+                writer->finish();
+                completed = true;
+            }
+        } catch (const std::exception& e) { fail(e.what()); }
+        const char* outcome = failed ? "FAILED " : completed ? "COMPLETED " : "ABORTED ";
+        note(outcome + std::to_string(frame_index) + " frames");
+        writer.reset();
+        reader.reset();
+        kinoko_simulation_enable(0);
+        mode = Mode::Off;
+        if (!failed) kinoko::tas::finish();
     }
+    if (output.is_open()) output.close();
+    if (input.is_open()) input.close();
+    if (status.is_open()) status.close();
+    if (details.is_open()) details.close();
+    details_frame = false;
     // Startup failures can occur before a mode is selected. They still need reporting.
     if(!pending_error.empty()) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Replay stopped",pending_error.c_str(),nullptr);
         pending_error.clear();
     }
+    return game_started && !failed;
 }
 bool kinoko_replay_allow_rebind() {
     if(mode==Mode::Off)return true;

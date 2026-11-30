@@ -36,12 +36,6 @@ public:
         return shape;
     }
 
-    int32_t chip_id(int32_t layer) const {
-        return kinoko_collision_event_at_point(kinoko_game_objects()->map,static_cast<int32_t>(view_.get(&ActorRecord::x)),
-            static_cast<int32_t>(view_.get(&ActorRecord::y)), layer,
-            reinterpret_cast<int32_t*>(view_.bytes(&ActorRecord::chip_cache_storage) + sizeof(int32_t) * layer));
-    }
-
     int32_t reset_priority(int32_t priority) const {
         if (!actor_)
             return 0;
@@ -93,7 +87,7 @@ extern "C" int32_t __fastcall kinoko_actor_set_chip_bound_type(
 // 45F7A0: Actor.GetChipID updates the actor's per-layer cache.
 extern "C" int32_t __fastcall kinoko_actor_get_chip_id(
     KinokoActor* actor, void *, int32_t layer) {
-    return ActorMethods(actor).chip_id(layer);
+    return kinoko_collision_event_at_actor(kinoko_game_objects()->map, actor, static_cast<uint32_t>(layer));
 }
 
 // 45F7E0: Actor.ResetPriority also reorders the manager's actor list.

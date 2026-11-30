@@ -89,8 +89,10 @@ extern "C" int32_t kinoko_string_add_character(KinokoStringLayout* layout,const 
         int32_t width=0,height=0;
         kinoko_string_font_upload(&atlas->renderer, atlas->texture, character, atlas->cursor_x, atlas->cursor_y, &width, &height);
         if(width>=atlas->width || height>=atlas->height) return 0;
+        // Another identical empty page cannot make a skipped glyph fit.
+        if((!width || !height) && !atlas->cursor_x && !atlas->cursor_y) return 0;
         if(atlas->cursor_x+width>=atlas->width ||
-            (!width && atlas->height-atlas->row_height-
+            (!width && atlas->row_height>0 && atlas->height-atlas->row_height-
                 atlas->cursor_y>font_height)) {
             atlas->cursor_y =
                 atlas->cursor_y+atlas->row_height;

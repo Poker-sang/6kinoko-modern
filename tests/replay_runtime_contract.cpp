@@ -91,7 +91,25 @@ int main() {
         camera.x+=float(actions.held[kinoko::input::Jump]);CHECK(evaluate("score += rand();"));
         kinoko_replay_end_frame();
     }
-    kinoko_replay_finish();CHECK(errors==0 && status().find("COMPLETED 4 frames")!=std::string::npos);
+    CHECK(kinoko_replay_finish());CHECK(errors==0 && status().find("COMPLETED 4 frames")!=std::string::npos);
+    {
+        const auto aborted = root/"aborted-record";
+        fs::create_directory(aborted);
+        fs::current_path(aborted);
+        std::ofstream(".replay-session") << "record";
+        const std::string identity(64, 'a');
+        std::ofstream("session.identity") << identity;
+        CHECK(kinoko_replay_start());
+        CHECK(!kinoko_replay_finish(false));
+        CHECK(status().find("ABORTED 0 frames") != std::string::npos);
+        std::ifstream incomplete("session.krec", std::ios::binary);
+        CHECK(incomplete.is_open());
+        try {
+            kinoko::replay::Reader unexpected(incomplete, identity);
+            CHECK(false);
+        } catch (const std::runtime_error&) {}
+        fs::current_path(root/"record");
+    }
     // Reject path aliases before the status stream can truncate a recording.
     {
         const auto recording=root/"record/session.krec",aliases=root/"path-aliases";
@@ -150,7 +168,7 @@ int main() {
             kinoko_replay_end_frame();
             if(i==2 && scenario){CHECK(!kinoko_replay_begin_frame());break;}
         }
-        kinoko_replay_finish();
+        CHECK(kinoko_replay_finish() == (scenario == 0));
         CHECK(scenario ? (errors==prior_errors+1 && status().find("FAILED at frame 2")!=std::string::npos):
             (errors==prior_errors && status().find("COMPLETED 4 frames")!=std::string::npos));
     }

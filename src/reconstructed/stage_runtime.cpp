@@ -89,7 +89,7 @@ extern "C" int32_t kinoko_stages_prepare_draw() {
         kinoko_trace_i32("render:g603", stage_list_identity());
         kinoko_trace_i32("render:g603-first", diagnostic_address(kinoko_stage_list_first()));
     }
-    if (!stage_list_identity()) return 0;
+    if (!kinoko_stage_list_end()) return 0;
     int32_t result = stage_list_identity();
     for (auto node = kinoko_stage_list_first(); node != kinoko_stage_list_end(); node = kinoko_stage_list_next(node)) {
         const auto resource = stage_runtime(node);
@@ -106,7 +106,7 @@ extern "C" int32_t kinoko_stages_draw() {
         kinoko_trace_i32("render:g603-float", stage_list_identity());
         kinoko_trace_i32("render:g603-float-first", diagnostic_address(kinoko_stage_list_first()));
     }
-    if (!stage_list_identity()) return 0;
+    if (!kinoko_stage_list_end()) return 0;
     int32_t result = stage_list_identity(), index = 0;
     for (auto node = kinoko_stage_list_first(); node != kinoko_stage_list_end(); node = kinoko_stage_list_next(node), ++index) {
         const auto resource = stage_runtime(node);
@@ -162,7 +162,7 @@ extern "C" KinokoStageOwner *kinoko_stage_load(const char *file_name) {
         const auto result = kinoko_root_table_construct_this(resource, (struct SQVM*)(kinoko_primary_vm), (void*)(uintptr_t)(0));
         kinoko_trace_i32("466100:450e30-result", result);
     }
-    if (stage_list_identity()) {
+    if (kinoko_stage_list_end()) {
         const auto node = kinoko_stage_list_append(allocation);
         if (trace_index <= 8) kinoko_trace_i32("466100:list-node", diagnostic_address(node));
     }

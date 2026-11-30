@@ -58,8 +58,10 @@ void glyph(Renderer* r,uint32_t character,int32_t& width,int32_t& height) {
     const int bw=x1-x0,bh=y1-y0;
     const int bold=r->font_weight>=600?1:0;
     const int slant=r->italic?(bh+3)/4:0;
-    int max_x=r->cursor_x+x1+bold+slant;
-    if(max_x>r->bound_width && r->wrap){r->cursor_x=r->margin_left+r->edge;r->cursor_y+=r->font_height+r->line_space;max_x=r->cursor_x+x1+bold+slant;}
+    const int advance_pixels=static_cast<int>(std::lround(advance*scale));
+    const int right=bw && bh ? x1+bold+slant : advance_pixels;
+    int max_x=r->cursor_x+right;
+    if(max_x>r->bound_width && r->wrap){r->cursor_x=r->margin_left+r->edge;r->cursor_y+=r->font_height+r->line_space;max_x=r->cursor_x+right;}
     const int max_y=r->cursor_y+r->ascent+y1;
     if(max_y>=r->bound_height || max_x>r->bound_width)return;
     if(bw>0 && bh>0){
@@ -80,7 +82,7 @@ void glyph(Renderer* r,uint32_t character,int32_t& width,int32_t& height) {
             }
         }
     }
-    r->cursor_x+=static_cast<int32_t>(std::lround(advance*scale))+r->character_space;
+    r->cursor_x+=advance_pixels+r->character_space;
     width=std::max(width,max_x);height=std::max(height,max_y);
 }
 void outline(Renderer* r,const uint32_t* source,uint32_t* destination) {

@@ -642,11 +642,12 @@ const char *kinoko_application_error(void) { return kinoko_application_error_tex
 
 void kinoko_application_set_archive_mode(int32_t enabled) { kinoko_packed_assets = enabled != 0; }
 
-void kinoko_application_open_archives(void) {
-    kinoko_archive_mount("6kinoko_a.dat");
-    kinoko_archive_mount("6kinoko_b.dat");
-    kinoko_archive_mount("6kinoko_c.dat");
+const char* kinoko_application_open_archives(void) {
+    for (const char* archive : {"6kinoko_a.dat", "6kinoko_b.dat", "6kinoko_c.dat"}) {
+        if (!kinoko_archive_mount(archive)) return archive;
+    }
     kinoko_string_assign_n(&kinoko_act_script_extension, ".cv4", 4);
+    return nullptr;
 }
 
 const KinokoGameObjects *kinoko_game_objects(void) {

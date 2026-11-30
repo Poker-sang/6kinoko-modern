@@ -1,5 +1,5 @@
 bool kinoko_replay_start(){return true;}
-void kinoko_replay_finish(){}
+bool kinoko_replay_finish(bool game_started){return game_started;}
 #include "kinoko/critical_section.h"
 #include "kinoko/game_runtime.h"
 #include "kinoko/input_service.h"
@@ -26,7 +26,7 @@ char kinoko_packed_assets = 0;
 // this contract; only the callback/state functions below are under examination.
 void kinoko_trace(const char*) {}
 void kinoko_application_initialize_host() {}
-void kinoko_application_open_archives() {}
+const char* kinoko_application_open_archives() { return nullptr; }
 void kinoko_application_set_archive_mode(int32_t enabled) { kinoko_packed_assets = enabled != 0; }
 const char* kinoko_application_title() { return "fixture"; }
 const char* kinoko_application_error() { return "fixture"; }
