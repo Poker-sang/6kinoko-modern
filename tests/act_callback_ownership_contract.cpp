@@ -1,4 +1,7 @@
 #include "kinoko/act_layer_storage.hpp"
+#include "kinoko/act_host.h"
+#include "kinoko/act_layer_lifecycle.h"
+#include "kinoko/legacy_method_entries.h"
 #include "kinoko/actor_lifecycle.h"
 #include "kinoko/script_callbacks.h"
 #include "kinoko/sqrat_object_bridge.h"
@@ -18,6 +21,11 @@
 
 extern "C" {
 SQVM* kinoko_primary_vm = nullptr;
+SQVM* kinoko_act_vm = nullptr;
+const KinokoActHostSymbols* kinoko_act_host_symbols() {
+    static const KinokoActHostSymbols symbols{};
+    return &symbols;
+}
 // Host ports linked by script_callbacks.cpp; this fixture does not start the game.
 int32_t kinoko_actor_user_key_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
 int32_t kinoko_actor_step_key_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
@@ -101,6 +109,24 @@ void callback_ownership(HSQUIRRELVM vm) {
     require(kinoko_actor_set_step_method(nullptr, nullptr, argument) == 0, "missing SetStep receiver is a no-op");
     require(!has_extra_handle(environment), "missing SetStep receiver releases its argument");
     kinoko_primary_vm = nullptr;
+
+    kinoko::act::LayerStorageRecord source_layer{};
+    auto* layer = reinterpret_cast<KinokoActLayer*>(&source_layer);
+    require(kinoko_act_layer_initialize(layer, nullptr) == layer, "initialize layer without script data");
+    auto& object_slot = source_layer.layout_object;
+    object_slot.vm = vm;
+    store(object_slot.value.data(), environment);
+    for (bool owns : {false, true}) {
+        object_slot.owns_reference = owns;
+        auto* clone = kinoko_method_clone_act_layer(layer, nullptr);
+        require(clone != nullptr, "clone layer with a table reference");
+        require(has_extra_handle(environment) == owns, "only an owning clone retains the table");
+        kinoko_act_layer_clear(clone);
+        std::free(clone);
+        require(!has_extra_handle(environment), "clearing either clone leaves the source table reference");
+    }
+    object_slot.owns_reference = 0; // The fixture keeps the original external handle below.
+    kinoko_act_layer_clear(layer);
 
     using Callback=kinoko::act::ActCallbackRecord;
     kinoko::act::LayerObjectRecord object{};
