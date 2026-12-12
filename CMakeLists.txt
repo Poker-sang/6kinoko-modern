@@ -820,11 +820,12 @@ foreach(contract IN ITEMS squirrel_native_calls squirrel_game_objects)
     add_executable(kinoko_${contract}_contract tests/${contract}_contract.cpp)
     target_include_directories(kinoko_${contract}_contract PRIVATE include
         "${KINOKO_SQUIRREL2_ROOT}/include" "${KINOKO_SQUIRREL2_ROOT}/squirrel")
-    target_link_libraries(kinoko_${contract}_contract PRIVATE kinoko_squirrel_cpp_vm kinoko_legacy_abi)
+    target_link_libraries(kinoko_${contract}_contract PRIVATE kinoko_squirrel_cpp_vm)
     target_link_options(kinoko_${contract}_contract PRIVATE /OPT:REF /OPT:ICF)
     add_test(NAME ${contract}_contract COMMAND kinoko_${contract}_contract)
     set_tests_properties(${contract}_contract PROPERTIES TIMEOUT 60)
 endforeach()
+target_link_libraries(kinoko_squirrel_game_objects_contract PRIVATE kinoko_legacy_abi)
 
 add_executable(kinoko_act_callback_ownership_contract tests/act_callback_ownership_contract.cpp
     src/reconstructed/act_layer_clone.cpp src/reconstructed/act_array.cpp src/reconstructed/act_list.cpp)
