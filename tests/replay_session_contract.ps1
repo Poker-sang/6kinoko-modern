@@ -28,6 +28,41 @@ if($launch.executable -cne (Join-Path $fixture 'kinoko_modern_gpu.exe')) {throw 
 if($launch.arguments -notcontains (Join-Path $session 'record/session.krec')) {throw 'Not using original replay file'}
 if([IO.File]::ReadAllText((Join-Path $play.FullName 'marisaA.dat')) -cne $original) {throw 'Playback did not restore initial save'}
 if([IO.File]::ReadAllText((Join-Path $fixture 'marisaA.dat')) -cne 'changed outside session') {throw 'Launcher modified normal save'}
+
+# Intercept launch without executing the fixture. Even a failed launch must restore the caller.
+& {
+    function Start-Process {
+        param([string]$ArgumentList)
+        if ($env:KINOKO_MOD_CATALOG -or $env:KINOKO_MOD_STAGE) { throw 'Mod environment leaked into replay' }
+        $detailsDirectory = [IO.Path]::GetDirectoryName($env:KINOKO_REPLAY_DETAILS)
+        if ([IO.Path]::GetFileName($env:KINOKO_REPLAY_DETAILS) -cne 'replay-details.log' -or
+            -not $ArgumentList.Contains('"--save-dir" "' + $detailsDirectory + '"')) {
+            throw 'Replay details not isolated in the current run'
+        }
+        throw 'Simulated launch failure'
+    }
+    $catalog = $env:KINOKO_MOD_CATALOG
+    $stage = $env:KINOKO_MOD_STAGE
+    $details = $env:KINOKO_REPLAY_DETAILS
+    try {
+        $env:KINOKO_MOD_CATALOG = 'missing-catalog.tsv'
+        $env:KINOKO_MOD_STAGE = '@choose'
+        $env:KINOKO_REPLAY_DETAILS = 'original.krec'
+        try {
+            & $scriptPath -Mode play -BaseDir $fixture -Session $session
+            throw 'Expected to intercept the launch'
+        } catch {
+            if ($_.Exception.Message -cne 'Simulated launch failure') { throw }
+        }
+        if ($env:KINOKO_MOD_CATALOG -cne 'missing-catalog.tsv' -or $env:KINOKO_MOD_STAGE -cne '@choose' -or
+            $env:KINOKO_REPLAY_DETAILS -cne 'original.krec') { throw 'Caller environment was not restored' }
+    } finally {
+        $env:KINOKO_MOD_CATALOG = $catalog
+        $env:KINOKO_MOD_STAGE = $stage
+        $env:KINOKO_REPLAY_DETAILS = $details
+    }
+}
+
 [IO.File]::AppendAllText((Join-Path $session 'initial/marisaA.dat'),'tamper')
 $rejected=$false
 try { & $scriptPath -Mode play -BaseDir $fixture -Session $session -PrepareOnly } catch { $rejected=$true }

@@ -91,9 +91,18 @@ Write-Output "Save directory: $run"
 if ($PrepareOnly) { return }
 $previousMode = $env:KINOKO_REPLAY_MODE
 $previousTrace = $env:KINOKO_TRACE
+$previousCatalog = $env:KINOKO_MOD_CATALOG
+$previousStage = $env:KINOKO_MOD_STAGE
+$previousDetails = $env:KINOKO_REPLAY_DETAILS
 try {
     $env:KINOKO_REPLAY_MODE = $null
     $env:KINOKO_TRACE = '0'
+    # The engine loads the Mod catalog before replay startup. These sessions are exclusive.
+    $env:KINOKO_MOD_CATALOG = $null
+    $env:KINOKO_MOD_STAGE = $null
+    if ($previousDetails) {
+        $env:KINOKO_REPLAY_DETAILS = Join-Path $run 'replay-details.log'
+    }
     # Every value here is a file/directory path or hex identity, never shell code.
     $quotedArguments=($arguments | ForEach-Object { '"'+$_+'"' }) -join ' '
     $process = Start-Process -FilePath $exe -ArgumentList $quotedArguments -WorkingDirectory $base -WindowStyle Normal -PassThru -Wait
@@ -104,4 +113,7 @@ try {
 } finally {
     $env:KINOKO_REPLAY_MODE = $previousMode
     $env:KINOKO_TRACE = $previousTrace
+    $env:KINOKO_MOD_CATALOG = $previousCatalog
+    $env:KINOKO_MOD_STAGE = $previousStage
+    $env:KINOKO_REPLAY_DETAILS = $previousDetails
 }
