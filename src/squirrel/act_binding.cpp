@@ -19,7 +19,6 @@
 #include "kinoko/act_mesh.hpp"
 #include "kinoko/act_array.hpp"
 #include "kinoko/act_layer_storage.hpp"
-#include "kinoko/act_layer_lifecycle.h"
 #include "kinoko/string_layout.h"
 #include "kinoko/squirrel_pair.hpp"
 #include "kinoko/script_diagnostics.hpp"
@@ -63,7 +62,9 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <iterator>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,16 @@ using ResourcePublicationView = kinoko::native::RecordView<ResourcePublicationRe
 using LayerPublicationView = kinoko::native::RecordView<LayerPublicationRecord>;
 using ScriptPublicationView = kinoko::native::RecordView<ScriptPublicationRecord>;
 
+struct PropertyAccess {
+    intptr_t (*get)(SQVM*);
+    intptr_t (*set)(SQVM*);
+};
+struct OffsetProperty {
+    const char* name;
+    int32_t offset;
+    PropertyAccess access;
+};
+
 // The original class property tables live in pairs of global SQObject slots.
 // Assignment adds a reference and releases the previous value. The VM owns
 // temporary handles; these slots retain the class-level setter/getter tables.
@@ -117,8 +128,8 @@ struct PublishedPropertyTables {
     int32_t* setters;
     int32_t* getters;
     bool valid() const {
-        return setters[0] == 0x0A000020 && pair_data(setters) != 0 &&
-               getters[0] == 0x0A000020 && pair_data(getters) != 0;
+        return setters[0] == OT_TABLE && pair_data(setters) != 0 &&
+               getters[0] == OT_TABLE && pair_data(getters) != 0;
     }
     bool ensure(SQVM* vm) const {
         if (valid()) return true;
@@ -143,6 +154,18 @@ struct PublishedPropertyTables {
         return kinoko_sqrat_set_offset_closure(vm, getters, name, offset, getter) &&
                kinoko_sqrat_set_offset_closure(vm, setters, name, offset, setter);
     }
+    bool add(SQVM* vm, const OffsetProperty& property) const {
+        const auto& [name, offset, access] = property;
+        if (!access.set)
+            return kinoko_sqrat_set_offset_closure(vm, getters, name, offset, reinterpret_cast<void*>(access.get));
+        return add(vm, name, offset, reinterpret_cast<void*>(access.get), reinterpret_cast<void*>(access.set));
+    }
+    template<size_t N>
+    bool add_all(SQVM* vm, const OffsetProperty (&properties)[N]) const {
+        for (const auto& property : properties)
+            if (!add(vm, property)) return false;
+        return true;
+    }
 };
 PublishedPropertyTables layer_property_tables() { return {kinoko_layer_set_pair, kinoko_layer_get_pair}; }
 PublishedPropertyTables layout_property_tables() { return {kinoko_layout_set_pair, kinoko_layout_get_pair}; }
@@ -166,7 +189,7 @@ bool initialize_native_property_class(SQVM* vm, const int32_t* klass,
 
 // Typed wrapper around the existing source-backed Sqrat C boundary.
 int32_t get_pair(void* object, const char* name, int32_t* output) {
-    return kinoko_sqrat_get(object, name, (void *)(output));
+    return kinoko_sqrat_get(object, name, output);
 }
 }
 
@@ -179,153 +202,107 @@ int32_t kinoko_publish_cact_layer_property(
                                         getter, setter);
 }
 
-int32_t kinoko_publish_cact_layer_members(
-    SQVM* vm, const int32_t *class_pair)
-{
-    static const char *const direct_int_names[] = {
-        "resourceID", "layerID", "parentID"
+int32_t kinoko_publish_cact_layer_members(SQVM* vm, const int32_t* class_pair) {
+    using namespace kinoko::act;
+    constexpr PropertyAccess text{kinoko_cact_layer_get_string, kinoko_cact_layer_set_string};
+    constexpr PropertyAccess integer{kinoko_cact_layer_get_int, kinoko_cact_layer_set_int};
+    constexpr PropertyAccess flag{kinoko_cact_layer_get_bool, kinoko_cact_layer_set_bool};
+    constexpr PropertyAccess number{kinoko_cact_layer_get_float, kinoko_cact_layer_set_float};
+    constexpr PropertyAccess float_alias{kinoko_cact_layer_get_pointer_float, kinoko_cact_layer_set_pointer_float};
+    constexpr PropertyAccess int_alias{kinoko_cact_layer_get_pointer_int, kinoko_cact_layer_set_pointer_int};
+
+    constexpr auto flags = offsetof(LayerStorageRecord, visibility_flags);
+    constexpr auto position = offsetof(LayerStorageRecord, position);
+    constexpr auto previous = offsetof(LayerStorageRecord, previous_position);
+    constexpr auto origin = offsetof(LayerStorageRecord, origin_bits);
+    constexpr auto aliases = offsetof(LayerAssociationRecord, property_aliases);
+    constexpr auto stride = sizeof(float);
+    static constexpr OffsetProperty properties[] = {
+        {"stName", offsetof(LayerStorageRecord, name), text},
+        {"resourceID", offsetof(LayerAssociationRecord, resource_id), integer},
+        {"layerID", offsetof(LayerAssociationRecord, layer_id), integer},
+        {"parentID", offsetof(LayerAssociationRecord, parent_id), integer},
+        {"visible", flags, flag},
+        {"debugOnly", flags + 1, flag},
+        {"dst_x", position, number},
+        {"dst_y", position + stride, number},
+        {"dst_z", position + 2 * stride, number},
+        {"x", position, number},
+        {"y", position + stride, number},
+        {"z", position + 2 * stride, number},
+        {"prev_x", previous, number},
+        {"prev_y", previous + stride, number},
+        {"prev_z", previous + 2 * stride, number},
+        {"xPrev", previous, number},
+        {"yPrev", previous + stride, number},
+        {"zPrev", previous + 2 * stride, number},
+        // Lifecycle operations preserve the raw float bits of ox/oy/oz.
+        {"ox", origin, number},
+        {"oy", origin + stride, number},
+        {"oz", origin + 2 * stride, number},
+        {"roll_x", aliases + offsetof(LayerPropertyAliases, rotation_x), float_alias},
+        {"roll_y", aliases + offsetof(LayerPropertyAliases, rotation_y), float_alias},
+        {"roll_z", aliases + offsetof(LayerPropertyAliases, rotation_z), float_alias},
+        {"cor_x", aliases + offsetof(LayerPropertyAliases, rotation_pivot_x), float_alias},
+        {"cor_y", aliases + offsetof(LayerPropertyAliases, rotation_pivot_y), float_alias},
+        {"cor_z", aliases + offsetof(LayerPropertyAliases, rotation_pivot_z), float_alias},
+        {"scale_x", aliases + offsetof(LayerPropertyAliases, scale_x), float_alias},
+        {"scale_y", aliases + offsetof(LayerPropertyAliases, scale_y), float_alias},
+        {"scale_z", aliases + offsetof(LayerPropertyAliases, scale_z), float_alias},
+        {"cos_x", aliases + offsetof(LayerPropertyAliases, scale_pivot_x), float_alias},
+        {"cos_y", aliases + offsetof(LayerPropertyAliases, scale_pivot_y), float_alias},
+        {"cos_z", aliases + offsetof(LayerPropertyAliases, scale_pivot_z), float_alias},
+        {"alpha", aliases + offsetof(LayerPropertyAliases, alpha), float_alias},
+        {"blend", aliases + offsetof(LayerPropertyAliases, blend), int_alias},
+        {"colorR", aliases + offsetof(LayerPropertyAliases, red), int_alias},
+        {"colorG", aliases + offsetof(LayerPropertyAliases, green), int_alias},
+        {"colorB", aliases + offsetof(LayerPropertyAliases, blue), int_alias}
     };
-    static const int32_t direct_int_offsets[] = {
-        offsetof(kinoko::act::LayerAssociationRecord, resource_id),
-        offsetof(kinoko::act::LayerAssociationRecord, layer_id),
-        offsetof(kinoko::act::LayerAssociationRecord, parent_id)
-    };
-    static const char *const direct_float_names[] = {
-        "dst_x", "dst_y", "dst_z", "x", "y", "z",
-        "prev_x", "prev_y", "prev_z", "xPrev", "yPrev", "zPrev",
-        "ox", "oy", "oz"
-    };
-    constexpr auto layer_position = offsetof(kinoko::act::LayerStorageRecord, position);
-    constexpr auto layer_previous = offsetof(kinoko::act::LayerStorageRecord, previous_position);
-    // 41E790's ox/oy/oz fields; lifecycle preserves their raw float bit patterns.
-    constexpr auto layer_origin = offsetof(kinoko::act::LayerStorageRecord, origin_bits);
-    static const int32_t direct_float_offsets[] = {
-        layer_position, layer_position+4, layer_position+8,
-        layer_position, layer_position+4, layer_position+8,
-        layer_previous, layer_previous+4, layer_previous+8,
-        layer_previous, layer_previous+4, layer_previous+8,
-        layer_origin, layer_origin+4, layer_origin+8
-    };
-    static const char *const pointer_float_names[] = {
-        "roll_x", "roll_y", "roll_z", "cor_x", "cor_y", "cor_z",
-        "scale_x", "scale_y", "scale_z", "cos_x", "cos_y", "cos_z",
-        "alpha"
-    };
-    static const int32_t pointer_float_offsets[] = {
-        
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, rotation_x),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, rotation_y),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, rotation_z),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, rotation_pivot_x),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, rotation_pivot_y),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, rotation_pivot_z),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, scale_x),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, scale_y),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, scale_z),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, scale_pivot_x),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, scale_pivot_y),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, scale_pivot_z),
-        offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, alpha)
-    };
-    static const char *const pointer_int_names[] = {
-        "blend", "colorR", "colorG", "colorB"
-    };
-    static const int32_t pointer_int_offsets[] = { offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, blend), offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, red), offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, green), offsetof(kinoko::act::LayerAssociationRecord, property_aliases) + offsetof(kinoko::act::LayerPropertyAliases, blue) };
-    static const char *const object_names[] = {
-        "script", "layout", "resource"
-    };
+
     const auto tables = layer_property_tables();
-    int32_t null_pair[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    size_t index;
-
-    if (vm == 0 || class_pair == nullptr ||
-        class_pair[0] != 0x08004000 || pair_data(class_pair) == 0)
+    if (!vm || !class_pair || class_pair[0] != OT_CLASS || !pair_data(class_pair) || !tables.ensure(vm))
         return 0;
-    if (!tables.ensure(vm)) return 0;
-
-    const bool published = [&]() {
-        if (!initialize_native_property_class(vm, class_pair, tables))
-            return false;
-
-        if (!kinoko_publish_cact_layer_property(vm, "stName", offsetof(kinoko::act::LayerStorageRecord, name), reinterpret_cast<void*>(kinoko_cact_layer_get_string), reinterpret_cast<void*>(kinoko_cact_layer_set_string)))
-            return false;
-        for (index = 0; index < sizeof(direct_int_names) /
-                             sizeof(direct_int_names[0]); ++index) {
-            if (!kinoko_publish_cact_layer_property(vm, direct_int_names[index], direct_int_offsets[index], reinterpret_cast<void*>(kinoko_cact_layer_get_int), reinterpret_cast<void*>(kinoko_cact_layer_set_int)))
-                return false;
-        }
-        if (!kinoko_publish_cact_layer_property(vm, "visible", offsetof(kinoko::act::LayerStorageRecord, visibility_flags), reinterpret_cast<void*>(kinoko_cact_layer_get_bool), reinterpret_cast<void*>(kinoko_cact_layer_set_bool)) ||
-            !kinoko_publish_cact_layer_property(vm, "debugOnly", offsetof(kinoko::act::LayerStorageRecord, visibility_flags)+1, reinterpret_cast<void*>(kinoko_cact_layer_get_bool), reinterpret_cast<void*>(kinoko_cact_layer_set_bool)))
-            return false;
-        for (index = 0; index < sizeof(direct_float_names) /
-                             sizeof(direct_float_names[0]); ++index) {
-            if (!kinoko_publish_cact_layer_property(vm, direct_float_names[index], direct_float_offsets[index], reinterpret_cast<void*>(kinoko_cact_layer_get_float), reinterpret_cast<void*>(kinoko_cact_layer_set_float)))
-                return false;
-        }
-        for (index = 0; index < sizeof(pointer_float_names) /
-                             sizeof(pointer_float_names[0]); ++index) {
-            if (!kinoko_publish_cact_layer_property(vm, pointer_float_names[index], pointer_float_offsets[index], reinterpret_cast<void*>(kinoko_cact_layer_get_pointer_float), reinterpret_cast<void*>(kinoko_cact_layer_set_pointer_float)))
-                return false;
-        }
-        for (index = 0; index < sizeof(pointer_int_names) /
-                             sizeof(pointer_int_names[0]); ++index) {
-            if (!kinoko_publish_cact_layer_property(vm, pointer_int_names[index], pointer_int_offsets[index], reinterpret_cast<void*>(kinoko_cact_layer_get_pointer_int), reinterpret_cast<void*>(kinoko_cact_layer_set_pointer_int)))
-                return false;
-        }
-
-        /* These are the three SQObject members installed by the original
-           TypePropertyClass<string/object> helpers.  Their values are filled on
-           each instance with the same raw/newslot distinction as the ACT path. */
-        for (index = 0; index < sizeof(object_names) / sizeof(object_names[0]);
-             ++index) {
-            if (!kinoko_sqrat_set_pair(vm, class_pair, object_names[index], null_pair))
-                return false;
-        }
-        return true;
-    }();
+    bool published = initialize_native_property_class(vm, class_pair, tables) && tables.add_all(vm, properties);
+    // The three object slots are populated per instance, not via offsets.
+    const ScriptValueStorage empty{static_cast<int32_t>(OT_NULL)};
+    for (const auto* name : {"script", "layout", "resource"}) {
+        if (!published) break;
+        published = kinoko_sqrat_set_pair(vm, class_pair, name, empty.data()) != 0;
+    }
     if (!published) tables.clear(vm);
     return published;
 }
 
-int32_t kinoko_publish_c2dlayout_properties(
-    SQVM* vm, const int32_t class_pair[sizeof(HSQOBJECT)/sizeof(int32_t)])
-{
-    static const char *const float_names[] = {
-        "roll_x", "roll_y", "roll_z", "cor_x", "cor_y", "cor_z",
-        "scale_x", "scale_y", "scale_z", "cos_x", "cos_y", "coS_z",
-        "alpha"
+int32_t kinoko_publish_c2dlayout_properties(SQVM* vm, const int32_t* class_pair) {
+    using kinoko::act::Layout2DRecord;
+    constexpr PropertyAccess number{kinoko_c2dlayout_get_float, kinoko_c2dlayout_set_float};
+    constexpr PropertyAccess integer{kinoko_c2dlayout_get_int, kinoko_c2dlayout_set_int};
+    constexpr PropertyAccess color{kinoko_c2dlayout_get_int, kinoko_c2dlayout_set_color};
+    static constexpr OffsetProperty properties[] = {
+        {"roll_x", offsetof(Layout2DRecord, rotation.x), number},
+        {"roll_y", offsetof(Layout2DRecord, rotation.y), number},
+        {"roll_z", offsetof(Layout2DRecord, rotation.z), number},
+        {"cor_x", offsetof(Layout2DRecord, rotation_pivot.x), number},
+        {"cor_y", offsetof(Layout2DRecord, rotation_pivot.y), number},
+        {"cor_z", offsetof(Layout2DRecord, rotation_pivot.z), number},
+        {"scale_x", offsetof(Layout2DRecord, scale.x), number},
+        {"scale_y", offsetof(Layout2DRecord, scale.y), number},
+        {"scale_z", offsetof(Layout2DRecord, scale.z), number},
+        {"cos_x", offsetof(Layout2DRecord, scale_pivot.x), number},
+        {"cos_y", offsetof(Layout2DRecord, scale_pivot.y), number},
+        // Unlike the layer alias, the layout publishes an uppercase S.
+        {"coS_z", offsetof(Layout2DRecord, scale_pivot.z), number},
+        {"alpha", offsetof(Layout2DRecord, alpha), number},
+        {"blend", offsetof(Layout2DRecord, blend), integer},
+        {"colorR", offsetof(Layout2DRecord, red), color},
+        {"colorG", offsetof(Layout2DRecord, green), color},
+        {"colorB", offsetof(Layout2DRecord, blue), color}
     };
-    static const int32_t float_offsets[] = {
-        offsetof(kinoko::act::Layout2DRecord,rotation)+0, offsetof(kinoko::act::Layout2DRecord,rotation)+4, offsetof(kinoko::act::Layout2DRecord,rotation)+8, offsetof(kinoko::act::Layout2DRecord,rotation)+12, offsetof(kinoko::act::Layout2DRecord,rotation)+16, offsetof(kinoko::act::Layout2DRecord,rotation)+20, offsetof(kinoko::act::Layout2DRecord,rotation)+24, offsetof(kinoko::act::Layout2DRecord,rotation)+28, offsetof(kinoko::act::Layout2DRecord,rotation)+32, offsetof(kinoko::act::Layout2DRecord,rotation)+36, offsetof(kinoko::act::Layout2DRecord,rotation)+40, offsetof(kinoko::act::Layout2DRecord,rotation)+44, offsetof(kinoko::act::Layout2DRecord,rotation)+48
-    };
-    static const char *const color_names[] = { "colorR", "colorG", "colorB" };
-    static const int32_t color_offsets[] = { offsetof(kinoko::act::Layout2DRecord,red), offsetof(kinoko::act::Layout2DRecord,green), offsetof(kinoko::act::Layout2DRecord,blue) };
+
     const auto tables = layout_property_tables();
-    size_t index;
-
-    if (vm == 0 || class_pair == nullptr ||
-        class_pair[0] != 0x08004000 || pair_data(class_pair) == 0)
+    if (!vm || !class_pair || class_pair[0] != OT_CLASS || !pair_data(class_pair) || !tables.ensure(vm))
         return 0;
-    if (!tables.ensure(vm)) return 0;
-
-    const bool published = [&]() {
-        if (!initialize_native_property_class(vm, class_pair, tables))
-            return false;
-
-        for (index = 0; index < sizeof(float_names) / sizeof(float_names[0]);
-             ++index) {
-            if (!tables.add(vm, float_names[index], float_offsets[index], reinterpret_cast<void*>(kinoko_c2dlayout_get_float), reinterpret_cast<void*>(kinoko_c2dlayout_set_float)))
-                return false;
-        }
-        if (!tables.add(vm, "blend", offsetof(kinoko::act::Layout2DRecord,blend), reinterpret_cast<void*>(kinoko_c2dlayout_get_int), reinterpret_cast<void*>(kinoko_c2dlayout_set_int)))
-            return false;
-        for (index = 0; index < sizeof(color_names) / sizeof(color_names[0]);
-             ++index) {
-            if (!tables.add(vm, color_names[index], color_offsets[index], reinterpret_cast<void*>(kinoko_c2dlayout_get_int), reinterpret_cast<void*>(kinoko_c2dlayout_set_color)))
-                return false;
-        }
-        return true;
-    }();
+    const bool published = initialize_native_property_class(vm, class_pair, tables) && tables.add_all(vm, properties);
     if (!published) tables.clear(vm);
     return published;
 }
@@ -340,8 +317,8 @@ int32_t kinoko_publish_c2dlayout_class(SQVM* vm, void* root_object)
 
     if (vm == 0 || root_object == 0)
         return 0;
-    existing_result = get_pair((void*)(uintptr_t)(root_object), "C2DLayout", existing);
-    if (existing_result && existing[0] == 0x08004000 && pair_data(existing) != 0) {
+    existing_result = get_pair(root_object, "C2DLayout", existing);
+    if (existing_result && existing[0] == OT_CLASS && pair_data(existing) != 0) {
         kinoko_sqrat_assign_pair(vm, published_layout_class(), existing);
         copy_pair(class_pair, existing);
         kinoko_sqrat_release_pair(vm, existing);
@@ -357,7 +334,7 @@ int32_t kinoko_publish_c2dlayout_class(SQVM* vm, void* root_object)
         kinoko_sqrat_trim_stack(vm, base);
         return 0;
     }
-    if (class_pair[0] != 0x08004000 || pair_data(class_pair) == 0) {
+    if (class_pair[0] != OT_CLASS || pair_data(class_pair) == 0) {
         kinoko_sqrat_release_pair(vm, class_pair);
         kinoko_sqrat_trim_stack(vm, base);
         return 0;
@@ -395,7 +372,7 @@ int32_t register_root_class(SQVM* machine, Publish publish) {
 // do not create another decompiled map of Sqrat objects for this old caller.
 extern "C" int32_t kinoko_register_c2dlayout_class(SQVM* machine) {
     return register_root_class(machine, [](SQVM* vm, void* root) {
-        return kinoko_publish_c2dlayout_class(vm, (void*)(uintptr_t)(root));
+        return kinoko_publish_c2dlayout_class(vm, root);
     });
 }
 
@@ -440,16 +417,16 @@ int32_t kinoko_publish_texture_resource_class(SQVM* vm, void* root,
         {"src_x", offsetof(R, source_x), 1}, {"src_y", offsetof(R, source_y), 1},
         {"src_width", offsetof(R, source_width), 1}, {"src_height", offsetof(R, source_height), 1}
     };
-    if (get_pair((void*)(uintptr_t)(root), name, out) && out[0] == 0x08004000) return 1;
+    if (get_pair(root, name, out) && out[0] == OT_CLASS) return 1;
     kinoko_sqrat_release_pair(vm, out);
-    return kinoko_publish_map_view_class(vm, (void*)(uintptr_t)(root), name, properties, sizeof(properties) / sizeof(properties[0]), 0, out) &&
+    return kinoko_publish_map_view_class(vm, root, name, properties, std::size(properties), 0, out) &&
         kinoko_sqrat_set_native_closure(vm, out, "LoadTexture", reinterpret_cast<void*>(kinoko_resource_load_texture), nullptr, 0);
 }
 
 int32_t kinoko_publish_cact_resource2d_class(SQVM* vm, void* root) {
     if (!vm || !root) return 0;
     int32_t klass[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    const auto ok = kinoko_publish_texture_resource_class(vm, (void*)(uintptr_t)(root), "CActResource2D", klass);
+    const auto ok = kinoko_publish_texture_resource_class(vm, root, "CActResource2D", klass);
     if (ok) {
         kinoko_sqrat_assign_pair(vm, kinoko_resource2d_class_pair, klass);
         kinoko_resource2d_class_published = 1;
@@ -460,7 +437,7 @@ int32_t kinoko_publish_cact_resource2d_class(SQVM* vm, void* root) {
 
 extern "C" int32_t kinoko_register_texture_resource_class(SQVM* machine) {
     return register_root_class(machine, [](SQVM* vm, void* root) {
-        return kinoko_publish_cact_resource2d_class(vm, (void*)(uintptr_t)(root));
+        return kinoko_publish_cact_resource2d_class(vm, root);
     });
 }
 
@@ -468,7 +445,7 @@ extern "C" int32_t kinoko_register_texture_resource_class(SQVM* machine) {
 extern "C" int32_t kinoko_register_render_target_class(SQVM* machine) {
     return register_root_class(machine, [](SQVM* vm, void* root) {
         int32_t klass[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0};
-        const auto ok = kinoko_publish_texture_resource_class(vm, (void*)(uintptr_t)(root), "CActRenderTarget", klass);
+        const auto ok = kinoko_publish_texture_resource_class(vm, root, "CActRenderTarget", klass);
         kinoko_sqrat_release_pair(vm, klass);
         return ok;
     });
@@ -486,17 +463,17 @@ int32_t kinoko_publish_cact_layer_class(SQVM* vm, void* root_object)
 {
     int32_t existing[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
     int32_t class_pair[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    kinoko::act::LayerObjectRecord class_wrapper{kinoko_act_host_symbols()->sq_object_vtable, (SQVM*)(uintptr_t)(0), {static_cast<int32_t>(OT_NULL), 0}, 1, {}};
+    kinoko::act::LayerObjectRecord class_wrapper{kinoko_act_host_symbols()->sq_object_vtable, nullptr, {static_cast<int32_t>(OT_NULL), 0}, 1, {}};
     void* method_source[2] = {reinterpret_cast<void*>(kinoko_act_layer_associate_method), nullptr};
     int32_t existing_result;
     int32_t base;
 
     if (vm == 0 || root_object == 0)
         return 0;
-    existing_result = get_pair((void*)(uintptr_t)(root_object), "CActLayer", existing);
+    existing_result = get_pair(root_object, "CActLayer", existing);
     if (existing_result) {
         int32_t already_published =
-            existing[0] == 0x08004000 && pair_data(existing) != 0;
+            existing[0] == OT_CLASS && pair_data(existing) != 0;
         kinoko_sqrat_release_pair(vm, existing);
         if (already_published)
             return 1;
@@ -507,7 +484,7 @@ int32_t kinoko_publish_cact_layer_class(SQVM* vm, void* root_object)
         kinoko_sqrat_trim_stack(vm, base);
         return 0;
     }
-    if (class_pair[0] != 0x08004000 || pair_data(class_pair) == 0) {
+    if (class_pair[0] != OT_CLASS || pair_data(class_pair) == 0) {
         kinoko_sqrat_release_pair(vm, class_pair);
         kinoko_sqrat_trim_stack(vm, base);
         return 0;
@@ -543,60 +520,47 @@ int32_t kinoko_publish_cact_layer_class(SQVM* vm, void* root_object)
 // publication still lives in its register method; only the class setup is shared.
 extern "C" int32_t kinoko_register_cact_layer_class(SQVM* machine) {
     return register_root_class(machine, [](SQVM* vm, void* root) {
-        return kinoko_publish_cact_layer_class(vm, (void*)(uintptr_t)(root));
+        return kinoko_publish_cact_layer_class(vm, root);
     });
 }
 
 
-int32_t kinoko_publish_acting_player_properties(SQVM* vm,
-                                                        const int32_t class_pair[sizeof(HSQOBJECT)/sizeof(int32_t)]) {
-    static const char *names[] = { "staging", "marginLeft", "marginRight",
-        "marginTop", "marginBottom", "offsetX", "offsetY", "visible",
-        "resolutionMs", "screenWidth", "screenHeight", "stName" };
-    static const int32_t offsets[] = { offsetof(kinoko::act::RuntimeRecord, stage_active),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, margin_left),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, margin_right),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, margin_top),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, margin_bottom),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, offset_x),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, offset_y),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, visible),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, resolution_ms),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, screen_width),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, screen_height),
-        offsetof(kinoko::act::RuntimeRecord, stage_properties) + offsetof(kinoko::act::StagePropertyAliases, name) };
-    int32_t get_table[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    int32_t set_table[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    const bool published = [&]() {
-    if (!kinoko_sqrat_new_table(vm, get_table) ||
-        !kinoko_sqrat_new_table(vm, set_table) ||
-        !initialize_offset_property_class(vm, class_pair, set_table, get_table, nullptr, nullptr))
-        return false;
-    for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
-        if (!kinoko_sqrat_set_offset_closure(vm, get_table, names[i], offsets[i], reinterpret_cast<void*>(kinoko_acting_player_get_property)) ||
-            !kinoko_sqrat_set_offset_closure(vm, set_table, names[i], offsets[i], reinterpret_cast<void*>(kinoko_acting_player_set_property)))
-            return false;
-    }
-    return true;
-    }();
-    kinoko_sqrat_release_pair(vm, get_table);
-    kinoko_sqrat_release_pair(vm, set_table);
+int32_t kinoko_publish_acting_player_properties(SQVM* vm, const int32_t* class_pair) {
+    using namespace kinoko::act;
+    constexpr PropertyAccess access{kinoko_acting_player_get_property, kinoko_acting_player_set_property};
+    constexpr auto aliases = offsetof(RuntimeRecord, stage_properties);
+    static constexpr OffsetProperty properties[] = {
+        {"staging", offsetof(RuntimeRecord, stage_active), access},
+        {"marginLeft", aliases + offsetof(StagePropertyAliases, margin_left), access},
+        {"marginRight", aliases + offsetof(StagePropertyAliases, margin_right), access},
+        {"marginTop", aliases + offsetof(StagePropertyAliases, margin_top), access},
+        {"marginBottom", aliases + offsetof(StagePropertyAliases, margin_bottom), access},
+        {"offsetX", aliases + offsetof(StagePropertyAliases, offset_x), access},
+        {"offsetY", aliases + offsetof(StagePropertyAliases, offset_y), access},
+        {"visible", aliases + offsetof(StagePropertyAliases, visible), access},
+        {"resolutionMs", aliases + offsetof(StagePropertyAliases, resolution_ms), access},
+        {"screenWidth", aliases + offsetof(StagePropertyAliases, screen_width), access},
+        {"screenHeight", aliases + offsetof(StagePropertyAliases, screen_height), access},
+        {"stName", aliases + offsetof(StagePropertyAliases, name), access}
+    };
+
+    ScriptValueStorage getters{static_cast<int32_t>(OT_NULL)}, setters{static_cast<int32_t>(OT_NULL)};
+    const PublishedPropertyTables tables{setters.data(), getters.data()};
+    const bool published = kinoko_sqrat_new_table(vm, tables.getters) &&
+                           kinoko_sqrat_new_table(vm, tables.setters) &&
+                           initialize_offset_property_class(vm, class_pair, tables.setters, tables.getters, nullptr, nullptr) &&
+                           tables.add_all(vm, properties);
+    kinoko_sqrat_release_pair(vm, tables.getters);
+    kinoko_sqrat_release_pair(vm, tables.setters);
     return published;
 }
 
 namespace {
 struct DynamicLayerDelete {
     void operator()(unsigned char* layer) const noexcept {
-        kinoko_act_layer_clear((KinokoActLayer*)(layer));
+        kinoko_act_layer_clear(reinterpret_cast<KinokoActLayer*>(layer));
         std::free(layer);
     }
-};
-struct DynamicLayerLock {
-    std::recursive_mutex* section;
-    explicit DynamicLayerLock(KinokoActRuntime* player) : section(kinoko::native::RecordView<kinoko::act::RuntimeRecord>(player).get(&kinoko::act::RuntimeRecord::lock)) {
-        section->lock();
-    }
-    ~DynamicLayerLock() { section->unlock(); }
 };
 struct DynamicLayerParent {
     kinoko::act::LayerObjectRecord object;
@@ -726,9 +690,9 @@ template<FindOperation operation> intptr_t find_by_id_native(SQVM* vm) {
 // source-backed Sqrat bridge replaces Object/GetSlot/RootTable emulation.
 template<bool string_layout> KinokoActLayer* create_layer(KinokoActRuntime* player, const char* name) {
     if (!player || !name) return 0;
-    DynamicLayerLock lock(player);
     using namespace kinoko::act;
     const kinoko::native::RecordView<RuntimeRecord> runtime(player);
+    const std::lock_guard lock(*runtime.get(&RuntimeRecord::lock));
     if (!runtime.get(&RuntimeRecord::stage_active)) return nullptr;
     auto* holder = runtime.get(&RuntimeRecord::active_holder);
     auto* act = holder ? holder->document : nullptr;
@@ -737,7 +701,7 @@ template<bool string_layout> KinokoActLayer* create_layer(KinokoActRuntime* play
     DynamicLayerParent parent(vm);
     LayerObjectRecord root{nullptr, vm, runtime.get(&RuntimeRecord::environment), 0, {}};
     if (!get_pair(&root, kinoko_string_data(runtime.bytes(&RuntimeRecord::name)), parent.object.value.data()) ||
-        parent.object.value[0] != 0x0a000020) return 0;
+        parent.object.value[0] != OT_TABLE) return 0;
     kinoko::memory::Allocation<unsigned char> storage(static_cast<unsigned char*>(std::calloc(1,sizeof(kinoko::act::LayerStorageRecord))));
     if (!storage || !kinoko_act_layer_initialize(reinterpret_cast<KinokoActLayer*>(storage.get()), vm)) return 0;
     std::unique_ptr<unsigned char,DynamicLayerDelete> owned(storage.release());
@@ -760,7 +724,7 @@ template<bool string_layout> KinokoActLayer* create_layer(KinokoActRuntime* play
     if (!key) return 0;
     key->methods = kinoko_act_host_symbols()->key_vtable;
     key->script_name.capacity = 15;
-    if (!kinoko_act_append_list(record.bytes(&LayerStorageRecord::keys), (void*)(key.get()))) return 0;
+    if (!kinoko_act_append_list(record.bytes(&LayerStorageRecord::keys), key.get())) return 0;
     key->layout = reinterpret_cast<KinokoActLayout*>(layout.release());
     auto* native_layout = key->layout;
     key.release();
@@ -775,13 +739,13 @@ template<bool string_layout> KinokoActLayer* create_layer(KinokoActRuntime* play
         if (old_layer) maximum = std::max(maximum, LayerStorageView(old_layer).view(&LayerStorageRecord::association).get(&LayerAssociationRecord::layer_id));
     }
     record.view(&LayerStorageRecord::association).set(&LayerAssociationRecord::layer_id, maximum < 0 ? 1 : static_cast<int32_t>(static_cast<uint32_t>(maximum)+1));
-    kinoko_act_array_append(document.bytes(&DocumentRecord::layers), (void*)(uintptr_t)(layer));
+    kinoko_act_array_append(document.bytes(&DocumentRecord::layers), layer);
     owned.release(); // ACT owns the layer before either publication callback.
-    if constexpr(string_layout) kinoko_method_set_string_layer((KinokoStringLayout*)(uintptr_t)(native_layout), nullptr, layer);
-    else kinoko_method_layout_set_layer((KinokoActLayout*)(uintptr_t)(native_layout), nullptr, (KinokoActLayer*)(uintptr_t)(layer));
-    kinoko_method_register_act_layer((KinokoActLayer*)(uintptr_t)(layer), nullptr, reinterpret_cast<void*>(&parent.object), 0);
+    if constexpr(string_layout) kinoko_method_set_string_layer(reinterpret_cast<KinokoStringLayout*>(native_layout), nullptr, layer);
+    else kinoko_method_layout_set_layer(native_layout, nullptr, layer);
+    kinoko_method_register_act_layer(layer, nullptr, &parent.object, 0);
     if constexpr(string_layout) kinoko_method_register_string_layout(reinterpret_cast<KinokoStringLayout*>(native_layout), nullptr);
-    else kinoko_method_register_layout((KinokoActLayout*)(uintptr_t)(native_layout), nullptr);
+    else kinoko_method_register_layout(native_layout, nullptr);
     return layer;
 }
 // Original 452010 stores the borrowed native instance in player+76. The
@@ -808,8 +772,8 @@ template<bool string_layout> intptr_t create_layer_native(SQVM* vm) {
         DynamicLayerParent root(vm), klass(vm);
         const auto root_value = kinoko::script::upstream::sqrat_root(vm);
         std::memcpy(root.object.value.data(), &root_value, sizeof(root_value));
-        if (!kinoko_publish_cact_layer_class(vm, reinterpret_cast<void*>(&root.object)) ||
-            !get_pair(reinterpret_cast<void*>(&root.object), "CActLayer", klass.object.value.data()))
+        if (!kinoko_publish_cact_layer_class(vm, &root.object) ||
+            !get_pair(&root.object, "CActLayer", klass.object.value.data()))
             return sq_throwerror(vm, "CActLayer class is unavailable");
         const auto layer = create_layer<string_layout>(player,name);
         const auto type = kinoko::memory::load<HSQOBJECT>(klass.object.value.data());
@@ -831,10 +795,10 @@ int32_t kinoko_publish_acting_player_class(SQVM* vm,
 
     if (vm == 0 || root_object == 0)
         return 0;
-    existing_result = get_pair((void*)(uintptr_t)(root_object), "ActingPlayer", existing);
+    existing_result = get_pair(root_object, "ActingPlayer", existing);
     if (existing_result) {
         int32_t already_published =
-            existing[0] == 0x08004000 && pair_data(existing) != 0;
+            existing[0] == OT_CLASS && pair_data(existing) != 0;
         if (already_published) {
             copy_pair(kinoko_acting_player_class_pair, existing);
         }
@@ -846,7 +810,7 @@ int32_t kinoko_publish_acting_player_class(SQVM* vm,
     base = sq_gettop(vm);
     if (!kinoko_sqrat_new_class(vm, class_pair) || sq_gettop(vm) <= base)
         return 0;
-    if (class_pair[0] != 0x08004000 || pair_data(class_pair) == 0) {
+    if (class_pair[0] != OT_CLASS || pair_data(class_pair) == 0) {
         kinoko_sqrat_release_pair(vm, class_pair);
         return 0;
     }
@@ -897,10 +861,10 @@ int32_t kinoko_publish_acting_player(SQVM* vm,
     int32_t result;
     SQObjectPtr* instance_slot;
     int32_t actual[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    kinoko::act::LayerObjectRecord object_wrapper{kinoko_act_host_symbols()->sq_root_vtable, (SQVM*)(uintptr_t)(0), {static_cast<int32_t>(OT_NULL), 0}, 1, {}};
+    kinoko::act::LayerObjectRecord object_wrapper{kinoko_act_host_symbols()->sq_root_vtable, nullptr, {static_cast<int32_t>(OT_NULL), 0}, 1, {}};
 
     if (vm == 0 || act_pair == nullptr || name == nullptr || out_pair == nullptr ||
-        kinoko_acting_player_class_pair[0] != 0x08004000 || pair_data(kinoko_acting_player_class_pair) == 0)
+        kinoko_acting_player_class_pair[0] != OT_CLASS || pair_data(kinoko_acting_player_class_pair) == 0)
         return 0;
     kinoko::script::diagnostic_name("act:pair-name", name);
     kinoko_trace_i32("act:pair-act", pair_data(act_pair));
@@ -953,10 +917,10 @@ int32_t kinoko_publish_acting_player(SQVM* vm,
         kinoko::script::diagnostic_name("act:acting-read-name", name);
         object_wrapper.vm = vm;
         copy_pair(object_wrapper.value, act_pair);
-        if (get_pair(reinterpret_cast<void*>(&object_wrapper), name, actual)) {
+        if (get_pair(&object_wrapper, name, actual)) {
             kinoko_trace_i32("act:acting-read-type", actual[0]);
             kinoko_trace_i32("act:acting-read-data", pair_data(actual));
-            if (actual[0] == 0x0A008000 && pair_data(actual) != 0) {
+            if (actual[0] == OT_INSTANCE && pair_data(actual) != 0) {
                 kinoko_trace_i32("act:acting-read-class",
                                  kinoko::script::diagnostic_address(_instance(kinoko::script::pair::read(actual))->_class));
                 kinoko_trace_i32("act:acting-read-user",
@@ -969,7 +933,7 @@ int32_t kinoko_publish_acting_player(SQVM* vm,
     }
     kinoko_trace_i32("act:pair-act-after", pair_data(act_pair));
     kinoko_sqrat_trim_stack(vm, base);
-    return result >= 0 && out_pair[0] == 0x0A008000;
+    return result >= 0 && out_pair[0] == OT_INSTANCE;
 }
 
 int32_t kinoko_execute_act_source_script(SQVM* vm, void* script_ptr, const int32_t* environment_pair) {
@@ -1004,9 +968,9 @@ namespace {
 std::map<intptr_t, void*> act_script_owners;
 void refresh_act_script_callbacks(SQVM* vm, void* script, const int32_t *environment) {
     kinoko::act::LayerObjectRecord wrapper{kinoko_sqrat_object_vtable(), vm, pair_storage(environment), 0, {}};
-    kinoko_copy_act_callback(vm, (void*)(uintptr_t)(script), offsetof(kinoko::act::ScriptStorageRecord,initialize), (void*)(&wrapper), "Init");
-    kinoko_copy_act_callback(vm, (void*)(uintptr_t)(script), offsetof(kinoko::act::ScriptStorageRecord,update), (void*)(&wrapper), "Update");
-    kinoko_copy_act_callback(vm, (void*)(uintptr_t)(script), offsetof(kinoko::act::ScriptStorageRecord,release), (void*)(&wrapper), "OnCreate");
+    kinoko_copy_act_callback(vm, script, offsetof(kinoko::act::ScriptStorageRecord,initialize), &wrapper, "Init");
+    kinoko_copy_act_callback(vm, script, offsetof(kinoko::act::ScriptStorageRecord,update), &wrapper, "Update");
+    kinoko_copy_act_callback(vm, script, offsetof(kinoko::act::ScriptStorageRecord,release), &wrapper, "OnCreate");
 }
 }
 
@@ -1018,7 +982,7 @@ extern "C" void kinoko_forget_act_script(void* script) {
 }
 
 int32_t kinoko_compile_act_file(SQVM* vm, const char *path, const int32_t *environment) {
-    if (!vm || !path || !environment || environment[0] == 0x01000001) return 0;
+    if (!vm || !path || !environment || environment[0] == OT_NULL) return 0;
     KinokoArchiveReader *reader = nullptr;
     try {
         std::string resolved(path);
@@ -1048,7 +1012,7 @@ int32_t kinoko_compile_act_file(SQVM* vm, const char *path, const int32_t *envir
             : kinoko_sq_compile_act_source(vm, reinterpret_cast<const char*>(buffer.data()), static_cast<int32_t>(strnlen(reinterpret_cast<const char*>(buffer.data()), size)), environment);
         if (!ok) return 0;
         const auto owner = act_script_owners.find(pair_data(environment));
-        if (owner != act_script_owners.end()) refresh_act_script_callbacks(vm, (void*)(uintptr_t)(owner->second), environment);
+        if (owner != act_script_owners.end()) refresh_act_script_callbacks(vm, owner->second, environment);
         return 1;
     } catch (...) {
         if (reader) kinoko_reader_close(reader);
@@ -1074,7 +1038,7 @@ int32_t kinoko_publish_act_script_constants(SQVM* vm, const int32_t *environment
     };
     kinoko::act::LayerObjectRecord object{kinoko_act_host_symbols()->sq_object_vtable, vm, pair_storage(environment), 0, {}};
     int32_t user[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0};
-    int32_t have_user = get_pair(reinterpret_cast<void*>(&object), "u", user);
+    int32_t have_user = get_pair(&object, "u", user);
     int32_t needs_user = !have_user || user[0] == static_cast<int32_t>(OT_NULL);
     kinoko_sqrat_release_pair(vm, user);
     /* 416056..41605F passes the same Sqrat &object as source and destination. */
@@ -1161,8 +1125,8 @@ extern "C" int32_t __fastcall kinoko_method_register_act_layer(KinokoActLayer* l
     LayerObjectRecord root{}; int32_t klass[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0};
     int32_t outer[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0}, inner[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0}, script[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0};
     if (!kinoko_sqrat_root_construct(&root, vm)) return static_cast<int32_t>(kinoko::graphics::error_failure);
-    bool ok = kinoko_publish_cact_layer_class(vm, reinterpret_cast<void*>(&root)) &&
-        get_pair(reinterpret_cast<void*>(&root), "CActLayer", klass) &&
+    bool ok = kinoko_publish_cact_layer_class(vm, &root) &&
+        get_pair(&root, "CActLayer", klass) &&
         kinoko_create_bound_instance(vm, parent_pair, kinoko_string_data(record.bytes(&LayerStorageRecord::name)), klass, layer, outer) &&
         kinoko_prepare_cact_layer_objects(vm, layer, script);
     if (ok) {
@@ -1202,8 +1166,8 @@ int32_t kinoko_bind_original_layout(KinokoActLayout* layout, bool map) {
     int32_t outer[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0}, script[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0};
     if (!kinoko_sqrat_root_construct(&root, vm)) return static_cast<int32_t>(kinoko::graphics::error_failure);
     const bool registered = map
-        ? kinoko_publish_c2dmaplayout_class(vm, reinterpret_cast<void*>(&root), klass) != 0
-        : kinoko_publish_c2dlayout_class(vm, reinterpret_cast<void*>(&root)) && get_pair(reinterpret_cast<void*>(&root), "C2DLayout", klass);
+        ? kinoko_publish_c2dmaplayout_class(vm, &root, klass) != 0
+        : kinoko_publish_c2dlayout_class(vm, &root) && get_pair(&root, "C2DLayout", klass);
     const bool ok = registered &&
         kinoko_create_unbound_instance(vm, klass, layout, outer) &&
         kinoko_sqrat_raw_set_pair(vm, layout_pair, "layout", outer) &&
@@ -1211,7 +1175,7 @@ int32_t kinoko_bind_original_layout(KinokoActLayout* layout, bool map) {
     kinoko_sqrat_release_pair(vm, script);
     kinoko_sqrat_release_pair(vm, outer);
     kinoko_sqrat_release_pair(vm, klass);
-    kinoko_sqrat_object_release((void *)(&root));
+    kinoko_sqrat_object_release(&root);
     if (!ok) return static_cast<int32_t>(kinoko::graphics::error_failure);
     using namespace kinoko::act;
     const auto aliases = LayerStorageView(layer).view(&LayerStorageRecord::association)
@@ -1272,14 +1236,14 @@ intptr_t kinoko_map_get_chip_layout(SQVM* vm) {
     }
     if (!kinoko_sqrat_root_construct(&root, vm))
         return 0;
-    if (get_pair(reinterpret_cast<void*>(&root), "ChipLayout", chip_class) &&
+    if (get_pair(&root, "ChipLayout", chip_class) &&
         kinoko_create_unbound_instance(vm, chip_class, begin + index, instance))
         sq_pushobject(vm, kinoko::script::pair::read(instance));
     else
         sq_pushnull(vm);
     kinoko_sqrat_release_pair(vm, instance);
     kinoko_sqrat_release_pair(vm, chip_class);
-    kinoko_sqrat_object_release((void *)(&root));
+    kinoko_sqrat_object_release(&root);
     return 1;
 }
 
@@ -1435,58 +1399,58 @@ intptr_t kinoko_map_get_right(SQVM* vm) {
     return 1;
 }
 
-int32_t kinoko_publish_map_view_class(SQVM* vm, void* root,
-    const char *name, const struct kinoko_native_view_property *properties,
-    int32_t property_count, int32_t is_map, int32_t out[sizeof(HSQOBJECT)/sizeof(int32_t)]) {
-    int32_t get_table[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    int32_t set_table[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    int32_t base = sq_gettop(vm);
-    if (get_pair((void*)(uintptr_t)(root), name, out) && out[0] == 0x08004000)
+namespace {
+PropertyAccess view_property_access(int32_t kind) {
+    switch (kind) {
+    case 1: return {kinoko_c2dlayout_get_float, kinoko_c2dlayout_set_float};
+    case 2: return {kinoko_cact_layer_get_bool, kinoko_cact_layer_set_bool};
+    case 3: return {kinoko_native_view_get_short, kinoko_native_view_set_short};
+    case 4: return {kinoko_cact_layer_get_string, kinoko_cact_layer_set_string};
+    default: return {kinoko_c2dlayout_get_int, kinoko_c2dlayout_set_int};
+    }
+}
+}
+
+int32_t kinoko_publish_map_view_class(SQVM* vm, void* root, const char* name,
+    const kinoko_native_view_property* properties, int32_t property_count, int32_t is_map, int32_t* out) {
+    using kinoko::act::ScriptValueStorage;
+    ScriptValueStorage get_table{static_cast<int32_t>(OT_NULL)}, set_table{static_cast<int32_t>(OT_NULL)};
+    const PublishedPropertyTables tables{set_table.data(), get_table.data()};
+    const auto base = sq_gettop(vm);
+    if (get_pair(root, name, out) && out[0] == OT_CLASS)
         return 1;
     kinoko_sqrat_release_pair(vm, out);
     const bool published = [&]() {
-    if (!kinoko_sqrat_new_class(vm, out))
-        return false;
-    if (!kinoko_sqrat_new_table(vm, get_table) ||
-        !kinoko_sqrat_new_table(vm, set_table) ||
-        !initialize_native_property_class(vm, out, {set_table, get_table}))
-        return false;
-    for (int32_t i = 0; i < property_count; ++i) {
-        const struct kinoko_native_view_property *p = properties + i;
-        void* getter = p->kind == 1 ? reinterpret_cast<void*>(kinoko_c2dlayout_get_float) :
-            p->kind == 2 ? reinterpret_cast<void*>(kinoko_cact_layer_get_bool) :
-            p->kind == 3 ? reinterpret_cast<void*>(kinoko_native_view_get_short) :
-            p->kind == 4 ? reinterpret_cast<void*>(kinoko_cact_layer_get_string) :
-                          reinterpret_cast<void*>(kinoko_c2dlayout_get_int);
-        void* setter = p->kind == 1 ? reinterpret_cast<void*>(kinoko_c2dlayout_set_float) :
-            p->kind == 2 ? reinterpret_cast<void*>(kinoko_cact_layer_set_bool) :
-            p->kind == 3 ? reinterpret_cast<void*>(kinoko_native_view_set_short) :
-            p->kind == 4 ? reinterpret_cast<void*>(kinoko_cact_layer_set_string) :
-                          reinterpret_cast<void*>(kinoko_c2dlayout_set_int);
-        if (!kinoko_sqrat_set_offset_closure(vm, get_table, p->name, p->offset, (void *)(intptr_t)(getter)) ||
-            !kinoko_sqrat_set_offset_closure(vm, set_table, p->name, p->offset, (void *)(intptr_t)(setter)))
+        if (!kinoko_sqrat_new_class(vm, out) ||
+            !kinoko_sqrat_new_table(vm, tables.getters) ||
+            !kinoko_sqrat_new_table(vm, tables.setters) ||
+            !initialize_native_property_class(vm, out, tables))
             return false;
-    }
-    if (!is_map && std::strcmp(name, "ChipLayout") == 0 &&
-        !kinoko_sqrat_set_native_closure(vm, set_table, "f_left", reinterpret_cast<void*>(kinoko_chip_set_fractional_left), nullptr, 0))
-        return false;
-    if (is_map &&
-        (!kinoko_sqrat_set_native_closure(vm, get_table, "left", reinterpret_cast<void*>(kinoko_map_get_left), nullptr, 0) ||
-         !kinoko_sqrat_set_native_closure(vm, get_table, "right", reinterpret_cast<void*>(kinoko_map_get_right), nullptr, 0) ||
-         !kinoko_sqrat_set_native_closure(vm, out, "PreArrangement", reinterpret_cast<void*>(kinoko_map_prearrangement), nullptr, 0) ||
-         !kinoko_sqrat_set_native_closure(vm, get_table, "chipCount", reinterpret_cast<void*>(kinoko_map_chip_count), nullptr, 0) ||
-         !kinoko_sqrat_set_native_closure(vm, out, "GetChipLayout", reinterpret_cast<void*>(kinoko_map_get_chip_layout), nullptr, 0) ||
-         !kinoko_sqrat_set_native_closure(vm, out, "GetChipByPosition", reinterpret_cast<void*>(kinoko_map_get_chip_by_position), nullptr, 0) ||
-         !kinoko_sqrat_set_native_closure(vm, out, "SetChipRect", reinterpret_cast<void*>(kinoko_map_set_chip_rect), nullptr, 0) ||
-         !kinoko_sqrat_set_native_closure(vm, out, "SetChipLayout", reinterpret_cast<void*>(kinoko_map_set_chip_layout), nullptr, 0) ||
-         !kinoko_sqrat_set_native_closure(vm, out, "SetChipID", reinterpret_cast<void*>(kinoko_map_set_chip_id), nullptr, 0) ||
-         !kinoko_sqrat_set_native_closure(vm, out, "GetChipID", reinterpret_cast<void*>(kinoko_map_get_chip_id), nullptr, 0)))
-        return false;
-    return kinoko_sqrat_set_pair(vm,
-        reinterpret_cast<const int32_t*>(kinoko::act::LayerObjectView(root).bytes(&kinoko::act::LayerObjectRecord::value)), name, out) != 0;
+        for (int32_t i = 0; i < property_count; ++i) {
+            const auto& p = properties[i];
+            if (!tables.add(vm, {p.name, p.offset, view_property_access(p.kind)}))
+                return false;
+        }
+        if (!is_map && std::strcmp(name, "ChipLayout") == 0 &&
+            !kinoko_sqrat_set_native_closure(vm, tables.setters, "f_left", reinterpret_cast<void*>(kinoko_chip_set_fractional_left), nullptr, 0))
+            return false;
+        if (is_map &&
+            (!kinoko_sqrat_set_native_closure(vm, tables.getters, "left", reinterpret_cast<void*>(kinoko_map_get_left), nullptr, 0) ||
+             !kinoko_sqrat_set_native_closure(vm, tables.getters, "right", reinterpret_cast<void*>(kinoko_map_get_right), nullptr, 0) ||
+             !kinoko_sqrat_set_native_closure(vm, out, "PreArrangement", reinterpret_cast<void*>(kinoko_map_prearrangement), nullptr, 0) ||
+             !kinoko_sqrat_set_native_closure(vm, tables.getters, "chipCount", reinterpret_cast<void*>(kinoko_map_chip_count), nullptr, 0) ||
+             !kinoko_sqrat_set_native_closure(vm, out, "GetChipLayout", reinterpret_cast<void*>(kinoko_map_get_chip_layout), nullptr, 0) ||
+             !kinoko_sqrat_set_native_closure(vm, out, "GetChipByPosition", reinterpret_cast<void*>(kinoko_map_get_chip_by_position), nullptr, 0) ||
+             !kinoko_sqrat_set_native_closure(vm, out, "SetChipRect", reinterpret_cast<void*>(kinoko_map_set_chip_rect), nullptr, 0) ||
+             !kinoko_sqrat_set_native_closure(vm, out, "SetChipLayout", reinterpret_cast<void*>(kinoko_map_set_chip_layout), nullptr, 0) ||
+             !kinoko_sqrat_set_native_closure(vm, out, "SetChipID", reinterpret_cast<void*>(kinoko_map_set_chip_id), nullptr, 0) ||
+             !kinoko_sqrat_set_native_closure(vm, out, "GetChipID", reinterpret_cast<void*>(kinoko_map_get_chip_id), nullptr, 0)))
+            return false;
+        return kinoko_sqrat_set_pair(vm,
+            reinterpret_cast<const int32_t*>(kinoko::act::LayerObjectView(root).bytes(&kinoko::act::LayerObjectRecord::value)), name, out) != 0;
     }();
-    kinoko_sqrat_release_pair(vm, get_table);
-    kinoko_sqrat_release_pair(vm, set_table);
+    kinoko_sqrat_release_pair(vm, tables.getters);
+    kinoko_sqrat_release_pair(vm, tables.setters);
     kinoko_sqrat_trim_stack(vm, base);
     return published;
 }
@@ -1506,16 +1470,16 @@ int32_t kinoko_publish_c2dmaplayout_class(SQVM* vm, void* root,
         { "visible", 24, 2 }, { "alpha", 28, 1 }
     };
     int32_t chip_class[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    int32_t ok = kinoko_publish_map_view_class(vm, (void*)(uintptr_t)(root), "ChipLayout", chip_properties, sizeof(chip_properties) / sizeof(chip_properties[0]), 0, chip_class);
+    int32_t ok = kinoko_publish_map_view_class(vm, root, "ChipLayout", chip_properties, std::size(chip_properties), 0, chip_class);
     kinoko_sqrat_release_pair(vm, chip_class);
-    return ok && kinoko_publish_map_view_class(vm, (void*)(uintptr_t)(root), "C2DMapLayout", map_properties, sizeof(map_properties) / sizeof(map_properties[0]), 1, out);
+    return ok && kinoko_publish_map_view_class(vm, root, "C2DMapLayout", map_properties, std::size(map_properties), 1, out);
 }
 
 // 433C90: cdecl, one VM argument, kinoko::graphics::Result result (IDA 4341ED: retn).
 extern "C" int32_t kinoko_register_map_layout_class(SQVM* machine) {
     return register_root_class(machine, [](SQVM* vm, void* root) {
         int32_t klass[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0};
-        const auto ok = kinoko_publish_c2dmaplayout_class(vm, (void*)(uintptr_t)(root), klass);
+        const auto ok = kinoko_publish_c2dmaplayout_class(vm, root, klass);
         kinoko_sqrat_release_pair(vm, klass);
         return ok;
     });
@@ -1535,14 +1499,14 @@ intptr_t kinoko_resource_get_chip_info(SQVM* vm) {
         sq_pushnull(vm);
         return 1;
     }
-    if (get_pair(reinterpret_cast<void*>(&root), "ChipInfo", klass) &&
+    if (get_pair(&root, "ChipInfo", klass) &&
         kinoko_create_unbound_instance(vm, klass, (void*)(chip->bytes), instance))
         sq_pushobject(vm, kinoko::script::pair::read(instance));
     else
         sq_pushnull(vm);
     kinoko_sqrat_release_pair(vm, klass);
     kinoko_sqrat_release_pair(vm, instance);
-    kinoko_sqrat_object_release((void *)(&root));
+    kinoko_sqrat_object_release(&root);
     return 1;
 }
 
@@ -1577,12 +1541,12 @@ int32_t kinoko_publish_chip_resource_class(SQVM* vm, void* root, int32_t out[siz
         { "resourceID", offsetof(kinoko::act::ChipResource, id), 0 },
         { "stName", offsetof(kinoko::act::ChipResource, name), 4 }
     };
-    if (get_pair((void*)(uintptr_t)(root), "CActResourceChip", out) && out[0] == 0x08004000) return 1;
+    if (get_pair(root, "CActResourceChip", out) && out[0] == OT_CLASS) return 1;
     kinoko_sqrat_release_pair(vm, out);
     int32_t info[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
     int32_t ok;
-    ok = kinoko_publish_map_view_class(vm, (void*)(uintptr_t)(root), "ChipInfo", info_properties, sizeof(info_properties) / sizeof(info_properties[0]), 0, info) &&
-        kinoko_publish_map_view_class(vm, (void*)(uintptr_t)(root), "CActResourceChip", resource_properties, sizeof(resource_properties) / sizeof(resource_properties[0]), 0, out) &&
+    ok = kinoko_publish_map_view_class(vm, root, "ChipInfo", info_properties, std::size(info_properties), 0, info) &&
+        kinoko_publish_map_view_class(vm, root, "CActResourceChip", resource_properties, std::size(resource_properties), 0, out) &&
         kinoko_sqrat_set_native_closure(vm, out, "GetChipInfo", reinterpret_cast<void*>(kinoko_resource_get_chip_info), nullptr, 0) &&
         kinoko_sqrat_set_native_closure(vm, out, "SetChipFlag", reinterpret_cast<void*>(kinoko_resource_set_chip_flag), nullptr, 0);
     kinoko_sqrat_release_pair(vm, info);
@@ -1594,7 +1558,7 @@ int32_t kinoko_publish_chip_resource_class(SQVM* vm, void* root, int32_t out[siz
 extern "C" int32_t kinoko_register_chip_resource_class(SQVM* machine) {
     return register_root_class(machine, [](SQVM* vm, void* root) {
         int32_t klass[sizeof(HSQOBJECT)/sizeof(int32_t)] = {static_cast<int32_t>(OT_NULL), 0};
-        const auto ok = kinoko_publish_chip_resource_class(vm, (void*)(uintptr_t)(root), klass);
+        const auto ok = kinoko_publish_chip_resource_class(vm, root, klass);
         kinoko_sqrat_release_pair(vm, klass);
         return ok;
     });
@@ -1610,18 +1574,18 @@ int32_t kinoko_get_act_resource_class(SQVM* vm, KinokoActResource* resource, int
     if(kinoko::memory::load<const void*>(resource)==kinoko::mesh::resource_methods()) {
         kinoko::act::LayerObjectRecord root{};
         if(!kinoko_sqrat_root_construct(&root, vm)) return 0;
-        const auto ok=kinoko_publish_mesh_resource_class(vm, reinterpret_cast<void*>(&root), out);
-        kinoko_sqrat_object_release((void *)(&root));return ok;
+        const auto ok=kinoko_publish_mesh_resource_class(vm, &root, out);
+        kinoko_sqrat_object_release(&root);return ok;
     }
     if (kinoko::memory::load<const void*>(resource) != kinoko_act_host_symbols()->chip_resource_vtable) {
         copy_pair(out, kinoko_resource2d_class_pair);
         kinoko_sqrat_retain_pair(vm, out);
-        return out[0] == 0x08004000;
+        return out[0] == OT_CLASS;
     }
     kinoko::act::LayerObjectRecord root{};
     if (!kinoko_sqrat_root_construct(&root, vm)) return 0;
-    const auto ok = kinoko_publish_chip_resource_class(vm, reinterpret_cast<void*>(&root), out);
-    kinoko_sqrat_object_release((void *)(&root));
+    const auto ok = kinoko_publish_chip_resource_class(vm, &root, out);
+    kinoko_sqrat_object_release(&root);
     return ok;
 }
 
@@ -1641,11 +1605,11 @@ int32_t kinoko_bind_original_resource(KinokoActResource* resource, void* object,
     if (!name || !*name) name = kinoko_string_data(ResourcePublicationView(resource).bytes(&ResourcePublicationRecord::name));
     kinoko::act::LayerObjectRecord root{}; int32_t  klass[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 }, instance[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
     if (!kinoko_sqrat_root_construct(&root, vm)) return static_cast<int32_t>(kinoko::graphics::error_failure);
-    bool registered = get_pair(reinterpret_cast<void*>(&root), class_name, klass) && klass[0] == 0x08004000;
+    bool registered = get_pair(&root, class_name, klass) && klass[0] == OT_CLASS;
     if (!registered) {
         kinoko_sqrat_release_pair(vm, klass);
         registered = kinoko::act::ResourceMethods(resource).register_class(vm) >= 0 &&
-            get_pair(reinterpret_cast<void*>(&root), class_name, klass) && klass[0] == 0x08004000;
+            get_pair(&root, class_name, klass) && klass[0] == OT_CLASS;
     }
     bool ok = false;
     if (registered) {
@@ -1658,7 +1622,7 @@ int32_t kinoko_bind_original_resource(KinokoActResource* resource, void* object,
     }
     kinoko_sqrat_release_pair(vm, instance);
     kinoko_sqrat_release_pair(vm, klass);
-    kinoko_sqrat_object_release((void *)(&root));
+    kinoko_sqrat_object_release(&root);
     return ok ? 0 : static_cast<int32_t>(kinoko::graphics::error_failure);
 }
 
@@ -1669,7 +1633,7 @@ int32_t kinoko_publish_act_resource_pairs(
     int32_t outer_pair[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
     int32_t script_resource_pair[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
     int32_t resource_class_pair[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    int32_t null_pair[sizeof(HSQOBJECT)/sizeof(int32_t)] = { 0x01000001, 0 };
+    int32_t null_pair[sizeof(HSQOBJECT)/sizeof(int32_t)] = { OT_NULL, 0 };
 
     if (vm == 0 || layer_pair == nullptr || script_pair == nullptr)
         return 0;
@@ -1681,7 +1645,7 @@ int32_t kinoko_publish_act_resource_pairs(
         return 0;
 
     /* 4467E0 -> 448FB0 uses sq_newslot on the outer layer object. */
-    if (!kinoko_create_bound_instance(vm, layer_pair, "resource", resource_class_pair, (void*)(uintptr_t)(resource), outer_pair)) {
+    if (!kinoko_create_bound_instance(vm, layer_pair, "resource", resource_class_pair, resource, outer_pair)) {
         kinoko_sqrat_release_pair(vm, outer_pair);
         kinoko_sqrat_release_pair(vm, resource_class_pair);
         return 0;
@@ -1689,7 +1653,7 @@ int32_t kinoko_publish_act_resource_pairs(
     kinoko_sqrat_release_pair(vm, outer_pair);
 
     /* 446920 -> 448910 uses sq_rawset on the script table. */
-    if (!kinoko_create_unbound_instance(vm, resource_class_pair, (void*)(uintptr_t)(resource), script_resource_pair) ||
+    if (!kinoko_create_unbound_instance(vm, resource_class_pair, resource, script_resource_pair) ||
         !kinoko_sqrat_raw_set_pair(vm, script_pair, "resource", script_resource_pair)) {
         kinoko_sqrat_release_pair(vm, script_resource_pair);
         kinoko_sqrat_release_pair(vm, resource_class_pair);
@@ -1720,10 +1684,10 @@ struct StageTables {
         const kinoko::native::RecordView<kinoko::act::RuntimeRecord> runtime(resource);
         kinoko::act::LayerObjectRecord root{act.methods,vm,runtime.get(&kinoko::act::RuntimeRecord::environment),0,{}};
         const auto *name = document_name ? document_name : kinoko_string_data(runtime.bytes(&kinoko::act::RuntimeRecord::name));
-        return name && *name && get_pair(reinterpret_cast<void*>(&root), name, act.value.data()) &&
+        return name && *name && get_pair(&root, name, act.value.data()) &&
             act.value[0] == static_cast<int32_t>(OT_TABLE) &&
-            get_pair(reinterpret_cast<void*>(&act), "global", global.value.data()) && global.value[0] == static_cast<int32_t>(OT_TABLE) &&
-            get_pair(reinterpret_cast<void*>(&act), "resource", resources.value.data()) && resources.value[0] == static_cast<int32_t>(OT_TABLE);
+            get_pair(&act, "global", global.value.data()) && global.value[0] == static_cast<int32_t>(OT_TABLE) &&
+            get_pair(&act, "resource", resources.value.data()) && resources.value[0] == static_cast<int32_t>(OT_TABLE);
     }
 };
 int publish_stage_objects(KinokoActDocument* act, KinokoActRuntime* runtime, StageTables &tables, int32_t *active_count) {
@@ -1762,7 +1726,7 @@ int publish_stage_objects(KinokoActDocument* act, KinokoActRuntime* runtime, Sta
 int32_t kinoko_publish_act_layers(SQVM* vm, KinokoActDocument* act, KinokoActRuntime* runtime, int32_t *active_count) {
     if (active_count) *active_count = 0;
     if (!vm || !act || !runtime) return 0;
-    StageTables tables((SQVM*)(uintptr_t)vm);
+    StageTables tables(vm);
     if (!tables.resolve(runtime, kinoko_act_document_name(act))) return 0;
     return publish_stage_objects(act, runtime, tables, active_count);
 }
@@ -1811,21 +1775,21 @@ int32_t kinoko_bind_act_resource_object(KinokoActRuntime* resource_ptr)
 int32_t kinoko_register_runtime_act_script(SQVM* vm, KinokoActRuntime* resource_ptr,
                                                  KinokoActDocument* act)
 {
-    kinoko::act::LayerObjectRecord root{(const void*)(uintptr_t)(0), vm, {0, 0}, 0, {}};
+    kinoko::act::LayerObjectRecord root{nullptr, vm, {0, 0}, 0, {}};
     int32_t parent[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 }, global[sizeof(HSQOBJECT)/sizeof(int32_t)] = { static_cast<int32_t>(OT_NULL), 0 };
-    kinoko::act::LayerObjectRecord object{(const void*)(uintptr_t)(0), vm, {0, 0}, 0, {}};
+    kinoko::act::LayerObjectRecord object{nullptr, vm, {0, 0}, 0, {}};
     auto* script = ActPublicationView(act).bytes(&ActPublicationRecord::script);
     int32_t result = 0;
     root.value = kinoko::native::RecordView<kinoko::act::RuntimeRecord>(resource_ptr).get(&kinoko::act::RuntimeRecord::environment);
     do {
-    if (!get_pair(reinterpret_cast<void*>(&root), kinoko_string_data(ActPublicationView(act).bytes(&ActPublicationRecord::name)), parent))
+    if (!get_pair(&root, kinoko_string_data(ActPublicationView(act).bytes(&ActPublicationRecord::name)), parent))
         break;
     copy_pair(object.value, parent);
-    if (!get_pair(reinterpret_cast<void*>(&object), "global", global))
+    if (!get_pair(&object, "global", global))
         break;
     object.methods = kinoko_act_host_symbols()->sq_object_vtable;
     copy_pair(object.value, global);
-    result = kinoko_register_act_script((void*)(uintptr_t)(script), reinterpret_cast<void*>(&object)) >= 0;
+    result = kinoko_register_act_script(script, &object) >= 0;
     } while (false);
     kinoko_sqrat_release_pair(vm, global);
     kinoko_sqrat_release_pair(vm, parent);
@@ -1900,7 +1864,7 @@ int32_t kinoko_root_table_register_resource(void* root_object,
     ActPublicationView act_view(nullptr);
     const char *act_name;
     const char *script_path;
-    kinoko::act::LayerObjectRecord global_object{(const void*)(uintptr_t)(0), (SQVM*)(uintptr_t)(0), {static_cast<int32_t>(OT_NULL), 0}, 1, {}};
+    kinoko::act::LayerObjectRecord global_object{nullptr, nullptr, {static_cast<int32_t>(OT_NULL), 0}, 1, {}};
     void* script_ptr;
     int32_t result = 0;
     SQVM* vm;
@@ -1915,7 +1879,7 @@ int32_t kinoko_root_table_register_resource(void* root_object,
     kinoko_trace_i32("450f30:vm", kinoko::script::diagnostic_address(vm));
 
     do {
-    if (!kinoko_bind_act_resource_root((void*)(uintptr_t)(resource_ptr), vm, reinterpret_cast<const int32_t*>(kinoko::act::LayerObjectView(root_object).bytes(&kinoko::act::LayerObjectRecord::value)))) {
+    if (!kinoko_bind_act_resource_root(resource_ptr, vm, reinterpret_cast<const int32_t*>(kinoko::act::LayerObjectView(root_object).bytes(&kinoko::act::LayerObjectRecord::value)))) {
         kinoko_trace("450f30:root-bind-failed");
         break;
     }
@@ -1944,7 +1908,7 @@ int32_t kinoko_root_table_register_resource(void* root_object,
         break;
 
     if (std::strcmp(act_name, "Fader2") == 0 &&
-        global_pair[0] == 0x0A000020 && pair_data(global_pair) != 0 &&
+        global_pair[0] == OT_TABLE && pair_data(global_pair) != 0 &&
         !kinoko_is_release_watch_data(pair_data(global_pair)) &&
         kinoko_release_watch_count < 8) {
         kinoko_release_watch_data[kinoko_release_watch_count++] =
@@ -1986,9 +1950,9 @@ int32_t kinoko_root_table_register_resource(void* root_object,
     copy_pair(global_object.value, global_pair);
     {
         // 451214 ignores Register's kinoko::graphics::Result, then invokes any captured OnCreate.
-        const auto registered = kinoko_register_act_script((void*)(uintptr_t)(script_ptr), reinterpret_cast<void*>(&global_object));
+        const auto registered = kinoko_register_act_script(script_ptr, &global_object);
         kinoko_trace_i32("450f30:embedded-script-result", registered >= 0);
-        kinoko_execute_act_callback((void*)(uintptr_t)(script_ptr), offsetof(kinoko::act::ScriptStorageRecord,release), "act:callback-oncreate");
+        kinoko_execute_act_callback(script_ptr, offsetof(kinoko::act::ScriptStorageRecord,release), "act:callback-oncreate");
     }
 
     /* 466100 only publishes the ACT.  BeginStage is a script-facing
@@ -2014,7 +1978,7 @@ int32_t kinoko_root_table_construct_this(KinokoActRuntime* resource_ptr,
                                                  SQVM* vm,
                                                  void* output_ptr)
 {
-    kinoko::act::LayerObjectRecord root_object{(const void*)(uintptr_t)(0), (SQVM*)(uintptr_t)(0), {static_cast<int32_t>(OT_NULL), 0}, 0, {}};
+    kinoko::act::LayerObjectRecord root_object{nullptr, nullptr, {static_cast<int32_t>(OT_NULL), 0}, 0, {}};
     int32_t result;
 
     if (resource_ptr == 0 || vm == 0)
@@ -2026,12 +1990,12 @@ int32_t kinoko_root_table_construct_this(KinokoActRuntime* resource_ptr,
        that it belongs to the same VM.  The normal loader passes nullptr. */
     if (output_ptr != 0 &&
         kinoko::act::LayerObjectView(output_ptr).get(&kinoko::act::LayerObjectRecord::vm) != vm) {
-        kinoko_sqrat_object_release((void *)(&root_object));
+        kinoko_sqrat_object_release(&root_object);
         return (int32_t)0x80070057u;
     }
 
-    result = kinoko_root_table_register_resource(reinterpret_cast<void*>(&root_object), (KinokoActRuntime*)(uintptr_t)(resource_ptr));
-    kinoko_sqrat_object_release((void *)(&root_object));
+    result = kinoko_root_table_register_resource(&root_object, resource_ptr);
+    kinoko_sqrat_object_release(&root_object);
     return result;
 }
 
@@ -2175,19 +2139,19 @@ template<int Method> intptr_t string_method(SQVM* vm) {
             const SQChar* text=nullptr;
             if(sq_gettype(machine,2)!=OT_NULL && SQ_FAILED(sq_getstring(machine,2,&text)))
                 return sq_throwerror(machine,"expected text");
-            if constexpr(Method==0) result=kinoko_string_push_back((KinokoStringLayout*)(uintptr_t)(object), text);
+            if constexpr(Method==0) result=kinoko_string_push_back(object, text);
             else { sq_pushinteger(machine,kinoko_string_character_bytes(text));return 1; }
-        } else if constexpr(Method==1) result=kinoko_string_clear((KinokoStringLayout*)(uintptr_t)(object));
+        } else if constexpr(Method==1) result=kinoko_string_clear(object);
         else if constexpr(Method==2 || Method==3) {
             SQInteger count=0;
             if(!kinoko::script::upstream::sqrat_integer_argument(machine,2,count)) return sq_throwerror(machine,"expected count");
-            result=kinoko_string_pop((KinokoStringLayout*)(uintptr_t)(object), count, Method==2);
+            result=kinoko_string_pop(object, count, Method==2);
         } else if constexpr(Method==5) {
             KinokoStringLayout* source=nullptr;
             if(sq_gettype(machine,2)!=OT_NULL && SQ_FAILED(sq_getinstanceup(machine,2,reinterpret_cast<SQUserPointer*>(&source),nullptr)))
                 return sq_throwerror(machine,"expected CStringLayout");
-            result=kinoko_string_replicate((KinokoStringLayout*)(uintptr_t)(object), (KinokoStringLayout*)(uintptr_t)(source));
-        } else result=kinoko_string_mark_rebuild((KinokoStringLayout*)(uintptr_t)(object));
+            result=kinoko_string_replicate(object, source);
+        } else result=kinoko_string_mark_rebuild(object);
         sq_pushbool(machine,result!=0);return 1;
     } catch(...) { return sq_throwerror(machine,"CStringLayout allocation failed"); }
 }
@@ -2195,44 +2159,65 @@ template<int Method> intptr_t string_method(SQVM* vm) {
 
 // 43EDA0 publishes a non-owning Sqrat class. Actual method/descriptor creation
 // uses the vendored Sqrat bridge; no original code addresses or class registry.
-extern "C" int32_t kinoko_publish_string_layout_class(SQVM* vm,void* root,int32_t* out) {
-    if(!vm || !root || !out) return 0;
-    if(get_pair((void*)(uintptr_t)(root), "CStringLayout", out) && out[0]==0x08004000) return 1;
+extern "C" int32_t kinoko_publish_string_layout_class(SQVM* vm, void* root, int32_t* out) {
+    if (!vm || !root || !out) return 0;
+    if (get_pair(root, "CStringLayout", out) && out[0] == OT_CLASS) return 1;
     kinoko_sqrat_release_pair(vm, out);
-    const int32_t top=sq_gettop(vm);
-    int32_t setters[sizeof(HSQOBJECT)/sizeof(int32_t)]={static_cast<int32_t>(OT_NULL),0},getters[sizeof(HSQOBJECT)/sizeof(int32_t)]={static_cast<int32_t>(OT_NULL),0};
-    bool ok=kinoko_sqrat_new_class(vm, out) && kinoko_sqrat_new_table(vm, setters) && kinoko_sqrat_new_table(vm, getters) &&
-        initialize_native_property_class(vm, out, {setters, getters});
-    struct Property { const char* name; int32_t offset,kind; bool readonly; };
-    using Text=kinoko::text::StringLayout;
-    static const Property properties[]={
-        {"alpha",offsetof(Text,alpha),1,false},{"blend",offsetof(Text,blend),0,false},{"alignment",offsetof(Text,alignment),0,false},
-        {"scaleX",offsetof(Text,scale_x),1,false},{"scaleY",offsetof(Text,scale_y),1,false},{"wordBreakWidth",offsetof(Text,wrap_width),0,false},
-        {"stText",offsetof(Text,text),3,false},{"stFontFaceName",offsetof(Text,face),3,false},{"fontHeight",offsetof(Text,font_height),0,false},
-        {"fontWeight",offsetof(Text,font_weight),0,false},{"colorR",offsetof(Text,red),0,false},{"colorG",offsetof(Text,green),0,false},
-        {"colorB",offsetof(Text,blue),0,false},{"baseR",offsetof(Text,base_red),0,false},{"baseG",offsetof(Text,base_green),0,false},{"baseB",offsetof(Text,base_blue),0,false},
-        {"charactorSpace",offsetof(Text,character_space),0,false},{"lineSpace",offsetof(Text,line_space),0,false},{"addEdge",offsetof(Text,edge),2,false},
-        {"cursorX",offsetof(Text,cursor_x),0,true},{"cursorY",offsetof(Text,cursor_y),0,true},{"queueCount",offsetof(Text,pending)+offsetof(kinoko::legacy::StringRecord,length),0,true}
+
+    using Text = kinoko::text::StringLayout;
+    constexpr PropertyAccess number{kinoko_c2dlayout_get_float, kinoko_c2dlayout_set_float};
+    constexpr PropertyAccess integer{kinoko_c2dlayout_get_int, string_property_set};
+    constexpr PropertyAccess readonly{kinoko_c2dlayout_get_int, nullptr};
+    static constexpr OffsetProperty properties[] = {
+        {"alpha", offsetof(Text, alpha), number},
+        {"blend", offsetof(Text, blend), integer},
+        {"alignment", offsetof(Text, alignment), integer},
+        {"scaleX", offsetof(Text, scale_x), number},
+        {"scaleY", offsetof(Text, scale_y), number},
+        {"wordBreakWidth", offsetof(Text, wrap_width), integer},
+        {"stText", offsetof(Text, text), {string_value_get, kinoko_cact_layer_set_string}},
+        {"stFontFaceName", offsetof(Text, face), {string_value_get, string_face_set}},
+        {"fontHeight", offsetof(Text, font_height), integer},
+        {"fontWeight", offsetof(Text, font_weight), integer},
+        {"colorR", offsetof(Text, red), integer},
+        {"colorG", offsetof(Text, green), integer},
+        {"colorB", offsetof(Text, blue), integer},
+        {"baseR", offsetof(Text, base_red), integer},
+        {"baseG", offsetof(Text, base_green), integer},
+        {"baseB", offsetof(Text, base_blue), integer},
+        {"charactorSpace", offsetof(Text, character_space), integer},
+        {"lineSpace", offsetof(Text, line_space), integer},
+        {"addEdge", offsetof(Text, edge), {kinoko_cact_layer_get_bool, kinoko_cact_layer_set_bool}},
+        {"cursorX", offsetof(Text, cursor_x), readonly},
+        {"cursorY", offsetof(Text, cursor_y), readonly},
+        {"queueCount", offsetof(Text, pending) + offsetof(kinoko::legacy::StringRecord, length), readonly}
     };
-    for(const auto& p:properties) {
-        const auto getter=p.kind==1?reinterpret_cast<void*>(kinoko_c2dlayout_get_float):p.kind==2?reinterpret_cast<void*>(kinoko_cact_layer_get_bool):
-            p.kind==3?reinterpret_cast<void*>(string_value_get):reinterpret_cast<void*>(kinoko_c2dlayout_get_int);
-        const auto setter=p.kind==1?reinterpret_cast<void*>(kinoko_c2dlayout_set_float):p.kind==2?reinterpret_cast<void*>(kinoko_cact_layer_set_bool):
-            p.kind==3?(p.offset==offsetof(Text,face)?reinterpret_cast<void*>(string_face_set):reinterpret_cast<void*>(kinoko_cact_layer_set_string)):reinterpret_cast<void*>(string_property_set);
-        if(ok) ok=kinoko_sqrat_set_offset_closure(vm, getters, p.name, p.offset, (void *)(intptr_t)(getter)) &&
-            (p.readonly || kinoko_sqrat_set_offset_closure(vm, setters, p.name, p.offset, (void *)(intptr_t)(setter)));
-    }
     struct Method { const char* name; intptr_t (*call)(SQVM*); };
-    static const Method methods[]={
-        {"PushBack",string_method<0>},{"Clear",string_method<1>},{"PopFront",string_method<2>},
-        {"PopBack",string_method<3>},{"GetCharacterBytes",string_method<4>},
-        {"ReplicateText",string_method<5>},{"Rebuild",string_method<6>}
+    static constexpr Method methods[] = {
+        {"PushBack", string_method<0>}, {"Clear", string_method<1>}, {"PopFront", string_method<2>},
+        {"PopBack", string_method<3>}, {"GetCharacterBytes", string_method<4>},
+        {"ReplicateText", string_method<5>}, {"Rebuild", string_method<6>}
     };
-    for(const auto& m:methods) if(ok) ok=kinoko_sqrat_set_native_closure(vm, out, m.name, reinterpret_cast<void*>(m.call), nullptr, 0);
-    if(ok) ok=kinoko_sqrat_set_pair(vm, reinterpret_cast<const int32_t*>(kinoko::act::LayerObjectView(root).bytes(&kinoko::act::LayerObjectRecord::value)), "CStringLayout", out);
-    kinoko_sqrat_release_pair(vm, getters);kinoko_sqrat_release_pair(vm, setters);
+
+    using kinoko::act::ScriptValueStorage;
+    const auto top = sq_gettop(vm);
+    ScriptValueStorage setters{static_cast<int32_t>(OT_NULL)}, getters{static_cast<int32_t>(OT_NULL)};
+    const PublishedPropertyTables tables{setters.data(), getters.data()};
+    bool ok = kinoko_sqrat_new_class(vm, out) && kinoko_sqrat_new_table(vm, tables.setters) &&
+              kinoko_sqrat_new_table(vm, tables.getters) && initialize_native_property_class(vm, out, tables) &&
+              tables.add_all(vm, properties);
+    for (const auto& method : methods) {
+        if (!ok) break;
+        ok = kinoko_sqrat_set_native_closure(vm, out, method.name, reinterpret_cast<void*>(method.call), nullptr, 0) != 0;
+    }
+    if (ok) {
+        const auto* value = kinoko::act::LayerObjectView(root).bytes(&kinoko::act::LayerObjectRecord::value);
+        ok = kinoko_sqrat_set_pair(vm, reinterpret_cast<const int32_t*>(value), "CStringLayout", out) != 0;
+    }
+    kinoko_sqrat_release_pair(vm, tables.getters);
+    kinoko_sqrat_release_pair(vm, tables.setters);
     kinoko_sqrat_trim_stack(vm, top);
-    if(!ok) kinoko_sqrat_release_pair(vm, out);
+    if (!ok) kinoko_sqrat_release_pair(vm, out);
     return ok;
 }
 
@@ -2242,17 +2227,17 @@ extern "C" int32_t __fastcall kinoko_method_register_string_layout(KinokoStringL
     const kinoko::act::LayerStorageView storage(layer);
     const auto wrapper=storage.view(&kinoko::act::LayerStorageRecord::layout_object);
     const auto* pair=reinterpret_cast<const int32_t*>(wrapper.bytes(&kinoko::act::LayerObjectRecord::value));
-    if(pair[0]==0x01000001) return kinoko::graphics::error_failure;
+    if (pair[0] == OT_NULL) return kinoko::graphics::error_failure;
     SQVM* const vm = wrapper.get(&kinoko::act::LayerObjectRecord::vm);
     if(!vm) return kinoko::graphics::error_argument;
     kinoko::act::LayerObjectRecord root{}; int32_t klass[sizeof(HSQOBJECT)/sizeof(int32_t)]={static_cast<int32_t>(OT_NULL),0},outer[sizeof(HSQOBJECT)/sizeof(int32_t)]={static_cast<int32_t>(OT_NULL),0},script[sizeof(HSQOBJECT)/sizeof(int32_t)]={static_cast<int32_t>(OT_NULL),0};
     if(!kinoko_sqrat_root_construct(&root, vm)) return kinoko::graphics::error_failure;
-    const bool ok=kinoko_publish_string_layout_class(vm, reinterpret_cast<void*>(&root), klass) &&
+    const bool ok=kinoko_publish_string_layout_class(vm, &root, klass) &&
         kinoko_create_unbound_instance(vm, klass, layout, outer) &&
         kinoko_sqrat_raw_set_pair(vm, pair, "layout", outer) &&
         kinoko_create_bound_instance(vm, reinterpret_cast<const int32_t*>(storage.view(&kinoko::act::LayerStorageRecord::script_object).bytes(&kinoko::act::LayerObjectRecord::value)), "layout", klass, layout, script);
     kinoko_sqrat_release_pair(vm, script);kinoko_sqrat_release_pair(vm, outer);
-    kinoko_sqrat_release_pair(vm, klass);kinoko_sqrat_object_release((void *)(&root));
+    kinoko_sqrat_release_pair(vm, klass);kinoko_sqrat_object_release(&root);
     if(!ok) return kinoko::graphics::error_failure;
     using namespace kinoko::act;
     const auto aliases = LayerStorageView(layer).view(&LayerStorageRecord::association)
@@ -2279,12 +2264,12 @@ intptr_t mesh_replace_texture(SQVM* vm) {
 }
 }
 extern "C" int32_t kinoko_publish_mesh_resource_class(SQVM* vm,void* root,int32_t *out) {
-    if(get_pair((void*)(uintptr_t)(root), "CActResourceMesh", out) && out[0]==0x08004000) return 1;
+    if (get_pair(root, "CActResourceMesh", out) && out[0] == OT_CLASS) return 1;
     kinoko_sqrat_release_pair(vm, out);
     static const kinoko_native_view_property properties[]={
         {"resourceID",offsetof(kinoko::mesh::Resource,id),0},{"stName",offsetof(kinoko::mesh::Resource,name),4},{"stMeshName",offsetof(kinoko::mesh::Resource,mesh_name),4}
     };
-    return kinoko_publish_map_view_class(vm, (void*)(uintptr_t)(root), "CActResourceMesh", properties, 3, 0, out) &&
+    return kinoko_publish_map_view_class(vm, root, "CActResourceMesh", properties, 3, 0, out) &&
         kinoko_sqrat_set_native_closure(vm, out, "LoadMesh", reinterpret_cast<void*>(kinoko_resource_load_texture), nullptr, 0) &&
         kinoko_sqrat_set_native_closure(vm, out, "SetReplaceTexture", reinterpret_cast<void*>(mesh_replace_texture), nullptr, 0);
 }
@@ -2292,8 +2277,8 @@ extern "C" int32_t __fastcall kinoko_method_register_mesh_resource(void*,void *,
     if(!vm) return kinoko::graphics::error_argument;
     kinoko::act::LayerObjectRecord root{}; int32_t klass[sizeof(HSQOBJECT)/sizeof(int32_t)]={static_cast<int32_t>(OT_NULL),0};
     if(!kinoko_sqrat_root_construct(&root, vm)) return kinoko::graphics::error_failure;
-    const auto ok=kinoko_publish_mesh_resource_class(vm, reinterpret_cast<void*>(&root), klass);
-    kinoko_sqrat_release_pair(vm, klass);kinoko_sqrat_object_release((void *)(&root));
+    const auto ok=kinoko_publish_mesh_resource_class(vm, &root, klass);
+    kinoko_sqrat_release_pair(vm, klass);kinoko_sqrat_object_release(&root);
     return ok?kinoko::graphics::ok:kinoko::graphics::error_failure;
 }
 extern "C" int32_t __fastcall kinoko_method_bind_mesh_object(KinokoActResource* resource,void *,void* object,const char *name) {
@@ -2308,7 +2293,7 @@ extern "C" int32_t __fastcall kinoko_method_register_layout_3d(KinokoActLayout* 
     const kinoko::act::LayerStorageView storage(layer);
     const auto wrapper=storage.view(&kinoko::act::LayerStorageRecord::layout_object);
     const auto* pair=reinterpret_cast<const int32_t*>(wrapper.bytes(&kinoko::act::LayerObjectRecord::value));
-    if(pair[0]==0x01000001) return kinoko::graphics::error_failure;
+    if (pair[0] == OT_NULL) return kinoko::graphics::error_failure;
     const auto vm = wrapper.get(&kinoko::act::LayerObjectRecord::vm);
     if(!vm) return kinoko::graphics::error_argument;
     kinoko::act::LayerObjectRecord root{}; int32_t klass[sizeof(HSQOBJECT)/sizeof(int32_t)]={static_cast<int32_t>(OT_NULL),0},outer[sizeof(HSQOBJECT)/sizeof(int32_t)]={static_cast<int32_t>(OT_NULL),0},script[sizeof(HSQOBJECT)/sizeof(int32_t)]={static_cast<int32_t>(OT_NULL),0};
@@ -2320,11 +2305,11 @@ extern "C" int32_t __fastcall kinoko_method_register_layout_3d(KinokoActLayout* 
         {"roll_x",offsetof(kinoko::act::Layout3DRecord,rotation)+0,1},{"roll_y",offsetof(kinoko::act::Layout3DRecord,rotation)+4,1},{"roll_z",offsetof(kinoko::act::Layout3DRecord,rotation)+8,1},
         {"scale_x",offsetof(kinoko::act::Layout3DRecord,scale)+0,1},{"scale_y",offsetof(kinoko::act::Layout3DRecord,scale)+4,1},{"scale_z",offsetof(kinoko::act::Layout3DRecord,scale)+8,1}
     };
-    const bool ok=kinoko_publish_map_view_class(vm, reinterpret_cast<void*>(&root), "C3DLayout", properties, 9, 0, klass) &&
+    const bool ok=kinoko_publish_map_view_class(vm, &root, "C3DLayout", properties, 9, 0, klass) &&
         kinoko_create_unbound_instance(vm, klass, layout, outer) &&
         kinoko_sqrat_raw_set_pair(vm, pair, "layout", outer) &&
         kinoko_create_bound_instance(vm, reinterpret_cast<const int32_t*>(storage.view(&kinoko::act::LayerStorageRecord::script_object).bytes(&kinoko::act::LayerObjectRecord::value)), "layout", klass, layout, script);
     kinoko_sqrat_release_pair(vm, script);kinoko_sqrat_release_pair(vm, outer);
-    kinoko_sqrat_release_pair(vm, klass);kinoko_sqrat_object_release((void *)(&root));
+    kinoko_sqrat_release_pair(vm, klass);kinoko_sqrat_object_release(&root);
     return ok?kinoko::graphics::ok:kinoko::graphics::error_failure;
 }

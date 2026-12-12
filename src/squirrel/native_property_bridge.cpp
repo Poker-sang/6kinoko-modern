@@ -26,16 +26,15 @@ template<class T> void write(void* storage, const T& value) {
 unsigned char* field(void* object, int32_t offset) {
     return static_cast<unsigned char*>(object)+offset;
 }
-void* descriptor(SQVM* id, int32_t* offset, bool trace) {
-    if (!id || !offset) return 0;
-    auto vm = id;
+void* descriptor(SQVM* vm, int32_t* offset, bool trace) {
+    if (!vm || !offset) return nullptr;
     // 2.2.2 does not validate stack indices. A native closure appends its
     // captured userdata after the arguments: [instance, (value), descriptor].
-    if (sq_gettop(vm) < 2) return 0;
+    if (sq_gettop(vm) < 2) return nullptr;
     SQUserPointer target = nullptr, payload = nullptr;
     if (SQ_FAILED(sq_getinstanceup(vm, 1, &target, nullptr)) || !target ||
-        SQ_FAILED(sq_getuserdata(vm, -1, &payload, nullptr)) || !payload) return 0;
-    if (sq_getsize(vm, -1) < static_cast<SQInteger>(sizeof(int32_t))) return 0;
+        SQ_FAILED(sq_getuserdata(vm, -1, &payload, nullptr)) || !payload) return nullptr;
+    if (sq_getsize(vm, -1) < static_cast<SQInteger>(sizeof(int32_t))) return nullptr;
     const auto value = read<int32_t>(payload);
     write(offset, value);
     if (trace && (value == 0x8c || (value >= 0x34 && value <= 0x44))) {
@@ -70,7 +69,12 @@ private:
     unsigned char* storage_;
 };
 template<class T> bool argument(HSQUIRRELVM vm, T& value);
-template<> bool argument<int32_t>(HSQUIRRELVM vm, int32_t& value) { SQInteger native{}; if(!upstream::sqrat_integer_argument(vm,2,native)) return false; value=static_cast<int32_t>(native); return true; }
+template<> bool argument<int32_t>(HSQUIRRELVM vm, int32_t& value) {
+    SQInteger native{};
+    if (!upstream::sqrat_integer_argument(vm, 2, native)) return false;
+    value = static_cast<int32_t>(native);
+    return true;
+}
 template<> bool argument<SQFloat>(HSQUIRRELVM vm, SQFloat& value) { return upstream::sqrat_float_argument(vm, 2, value); }
 void push(HSQUIRRELVM vm, int32_t value) { upstream::sqrat_push_integer(vm, value); }
 void push(HSQUIRRELVM vm, SQFloat value) { upstream::sqrat_push_float(vm, value); }
@@ -148,37 +152,74 @@ extern "C" intptr_t kinoko_c2dlayout_set_color(SQVM* id) {
     if (field.storage() && argument(field.vm(), value)) field.value(std::clamp(value, 0, 255));
     return 0;
 }
-extern "C" void* kinoko_acting_player_property(SQVM* id, int32_t* offset) {
-    const auto target = descriptor(id, offset, false);
-    if (!target) return 0;
-    return *offset == (offsetof(kinoko::act::RuntimeRecord,stage_active)) ? field(target, (offsetof(kinoko::act::RuntimeRecord,stage_active))) : read<void*>(field(target, *offset));
+namespace {
+using kinoko::act::RuntimeRecord;
+constexpr int32_t stage_active = offsetof(RuntimeRecord, stage_active);
+
+enum class StageValue { Flag, Number, Name, Integer };
+
+StageValue stage_value(int32_t offset) {
+    switch (offset) {
+    case stage_active:
+    case offsetof(RuntimeRecord, stage_properties.visible):
+        return StageValue::Flag;
+    case offsetof(RuntimeRecord, stage_properties.offset_x):
+    case offsetof(RuntimeRecord, stage_properties.offset_y):
+        return StageValue::Number;
+    case offsetof(RuntimeRecord, stage_properties.name):
+        return StageValue::Name;
+    default:
+        return StageValue::Integer;
+    }
 }
-extern "C" intptr_t kinoko_acting_player_get_property(SQVM* id) {
+}
+
+extern "C" void* kinoko_acting_player_property(SQVM* vm, int32_t* offset) {
+    auto* target = descriptor(vm, offset, false);
+    if (!target) return nullptr;
+    // Only staging lives in the player itself. The other slots borrow stage fields.
+    auto* slot = field(target, *offset);
+    return *offset == stage_active ? slot : read<void*>(slot);
+}
+extern "C" intptr_t kinoko_acting_player_get_property(SQVM* vm) {
     int32_t offset = 0;
-    auto storage = kinoko_acting_player_property(id, &offset);
+    const auto* storage = kinoko_acting_player_property(vm, &offset);
     if (!storage) return 0;
-    auto vm = id;
-    if (offset == (offsetof(kinoko::act::RuntimeRecord,stage_active)) || offset == (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,visible))) sq_pushbool(vm, read<uint8_t>(storage) != 0);
-    else if (offset == (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,offset_x)) || offset == (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,offset_y))) sq_pushfloat(vm, read<SQFloat>(storage));
-    else if (offset == (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,name))) sq_pushstring(vm, kinoko_string_data((const void*)(storage)), -1);
-    else sq_pushinteger(vm, read<int32_t>(storage));
+    switch (stage_value(offset)) {
+    case StageValue::Flag:    sq_pushbool(vm, read<uint8_t>(storage) != 0); break;
+    case StageValue::Number:  sq_pushfloat(vm, read<SQFloat>(storage)); break;
+    case StageValue::Name:    sq_pushstring(vm, kinoko_string_data(storage), -1); break;
+    case StageValue::Integer: sq_pushinteger(vm, read<int32_t>(storage)); break;
+    }
     return 1;
 }
-extern "C" intptr_t kinoko_acting_player_set_property(SQVM* id) {
-    if (!id || sq_gettop(id) < 3) return 0;
+extern "C" intptr_t kinoko_acting_player_set_property(SQVM* vm) {
+    if (!vm || sq_gettop(vm) < 3) return 0;
     int32_t offset = 0;
-    auto storage = kinoko_acting_player_property(id, &offset);
+    auto* storage = kinoko_acting_player_property(vm, &offset);
     if (!storage) return 0;
-    auto vm = id;
-    if (offset == (offsetof(kinoko::act::RuntimeRecord,stage_active)) || offset == (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,visible))) {
-        SQBool value; sq_tobool(vm, 2, &value); write<uint8_t>(storage, value != 0);
-    } else if (offset == (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,name))) {
+    switch (stage_value(offset)) {
+    case StageValue::Flag: {
+        SQBool value;
+        sq_tobool(vm, 2, &value);
+        write<uint8_t>(storage, value != 0);
+        break;
+    }
+    case StageValue::Name: {
         const SQChar* value = nullptr;
         if (SQ_SUCCEEDED(sq_getstring(vm, 2, &value))) assign_string(storage, value);
-    } else if (offset == (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,offset_x)) || offset == (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,offset_y))) {
-        SQFloat value = 0; if (argument(vm, value)) write(storage, value);
-    } else {
-        int32_t value = 0; if (argument(vm, value)) write(storage, value);
+        break;
+    }
+    case StageValue::Number: {
+        SQFloat value = 0;
+        if (argument(vm, value)) write(storage, value);
+        break;
+    }
+    case StageValue::Integer: {
+        int32_t value = 0;
+        if (argument(vm, value)) write(storage, value);
+        break;
+    }
     }
     return 0;
 }
@@ -201,8 +242,8 @@ extern "C" SQInteger kinoko_sqrat_get_float(HSQUIRRELVM vm) { return get_number<
 extern "C" SQInteger kinoko_sqrat_set_float(HSQUIRRELVM vm) { return set_number<SQFloat>(vm, false); }
 extern "C" SQInteger kinoko_sqrat_get_bool(HSQUIRRELVM vm) { return get_bool(vm, false); }
 extern "C" SQInteger kinoko_sqrat_set_bool(HSQUIRRELVM vm) { return set_bool(vm, false); }
-extern "C" SQInteger kinoko_sqrat_get_short(HSQUIRRELVM vm) { return kinoko_native_view_get_short((struct SQVM*)(uintptr_t)(vm)); }
-extern "C" SQInteger kinoko_sqrat_set_short(HSQUIRRELVM vm) { return kinoko_native_view_set_short((struct SQVM*)(uintptr_t)(vm)); }
+extern "C" SQInteger kinoko_sqrat_get_short(HSQUIRRELVM vm) { return kinoko_native_view_get_short(vm); }
+extern "C" SQInteger kinoko_sqrat_set_short(HSQUIRRELVM vm) { return kinoko_native_view_set_short(vm); }
 extern "C" SQInteger kinoko_sqrat_get_pointer_int(HSQUIRRELVM vm) { return get_number<int32_t>(vm, false, true); }
 extern "C" SQInteger kinoko_sqrat_set_pointer_int(HSQUIRRELVM vm) { return set_number<int32_t>(vm, false, true); }
 extern "C" SQInteger kinoko_sqrat_get_pointer_float(HSQUIRRELVM vm) { return get_number<SQFloat>(vm, false, true); }

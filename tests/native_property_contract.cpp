@@ -16,8 +16,6 @@ void kinoko_trace_squirrel_name(const char*, int32_t) {}
 }
 namespace {
 using namespace bridge_test;
-using Callback = int32_t(*)(SQVM*);
-int32_t callback_address(Callback cb) { return address(reinterpret_cast<void*>(cb)); }
 class Fixture final {
 public:
     explicit Fixture(HSQUIRRELVM vm) : vm(vm), instance(vm), methods(vm) {
@@ -25,12 +23,13 @@ public:
         require(SQ_SUCCEEDED(sq_newclass(vm, SQFalse)), "create actual source class");
         require(SQ_SUCCEEDED(sq_createinstance(vm, -1)), "source native instance");
         sq_setinstanceup(vm, -1, object()); instance.capture(); sq_pop(vm, 1);
-        require(kinoko_sqrat_new_table((struct SQVM *)(vm), methods.data()), "property callback table");
+        require(kinoko_sqrat_new_table(vm, methods.data()), "property callback table");
     }
     unsigned char* object() { return native.data() + 1; } // Unaligned on purpose.
     unsigned char* aliased() { return alias.data() + 1; }
     void bind(const char* name, int32_t offset, SQFUNCTION cb) {
-        require(kinoko_sqrat_set_offset_closure((struct SQVM *)(vm), methods.data(), name, offset, (void *)(intptr_t)(address(reinterpret_cast<void*>(cb)))), "bind typed SQFUNCTION without an original code address");
+        require(kinoko_sqrat_set_offset_closure(vm, methods.data(), name, offset, reinterpret_cast<void*>(cb)),
+            "bind typed SQFUNCTION without an original code address");
     }
     void prepare(const char* name) {
         methods.push(); sq_pushstring(vm, name, -1);
@@ -39,7 +38,7 @@ public:
     }
     void call(SQInteger arguments, bool result) {
         const auto previous = receiver;
-        const auto status = kinoko_sq_call((SQVM*)(uintptr_t)(address(vm)), arguments, result, SQFalse);
+        const auto status = kinoko_sq_call(vm, arguments, result, SQFalse);
         if (SQ_FAILED(status)) last_error(vm);
         require(SQ_SUCCEEDED(status), "property call succeeds");
         require(receiver == previous, "property call restores receiver");
@@ -114,16 +113,29 @@ void indirect_fields(HSQUIRRELVM vm) {
 }
 void player_and_strings(HSQUIRRELVM vm) {
     Top restore(vm); const auto base = sq_gettop(vm); Fixture f(vm);
-    f.bind("staging_get", 8, kinoko_acting_player_get_property); f.bind("staging_set", 8, kinoko_acting_player_set_property);
-    f.bind("visible_get", (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,visible)), kinoko_acting_player_get_property); f.bind("visible_set", (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,visible)), kinoko_acting_player_set_property);
-    f.bind("float_get", (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,offset_x)), kinoko_acting_player_get_property); f.bind("float_set", (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,offset_x)), kinoko_acting_player_set_property);
-    f.bind("int_get", (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,margin_left)), kinoko_acting_player_get_property); f.bind("int_set", (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,margin_left)), kinoko_acting_player_set_property);
-    f.bind("name_get", (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,name)), kinoko_acting_player_get_property); f.bind("name_set", (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,name)), kinoko_acting_player_set_property);
-    store(f.object() + (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,visible)), f.aliased()); store(f.object() + (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,offset_x)), f.aliased() + 4);
-    store(f.object() + (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,margin_left)), f.aliased() + 8); store(f.object() + (offsetof(kinoko::act::RuntimeRecord,stage_properties)+offsetof(kinoko::act::StagePropertyAliases,name)), f.aliased() + 16);
+    using kinoko::act::RuntimeRecord;
+    auto bind_player = [&](const char* getter, const char* setter, int32_t offset) {
+        f.bind(getter, offset, kinoko_acting_player_get_property);
+        f.bind(setter, offset, kinoko_acting_player_set_property);
+    };
+    bind_player("staging_get", "staging_set", offsetof(RuntimeRecord, stage_active));
+    bind_player("visible_get", "visible_set", offsetof(RuntimeRecord, stage_properties.visible));
+    bind_player("float_get", "float_set", offsetof(RuntimeRecord, stage_properties.offset_x));
+    bind_player("y_get", "y_set", offsetof(RuntimeRecord, stage_properties.offset_y));
+    bind_player("int_get", "int_set", offsetof(RuntimeRecord, stage_properties.margin_left));
+    bind_player("name_get", "name_set", offsetof(RuntimeRecord, stage_properties.name));
+
+    store(f.object() + offsetof(RuntimeRecord, stage_properties.visible), f.aliased());
+    store(f.object() + offsetof(RuntimeRecord, stage_properties.offset_x), f.aliased() + 4);
+    store(f.object() + offsetof(RuntimeRecord, stage_properties.margin_left), f.aliased() + 8);
+    store(f.object() + offsetof(RuntimeRecord, stage_properties.offset_y), f.aliased() + 12);
+    store(f.object() + offsetof(RuntimeRecord, stage_properties.name), f.aliased() + 16);
     f.prepare("staging_set"); sq_pushbool(vm, SQFalse); f.call(2, false); require(!f.get_bool("staging_get"), "staging is direct byte not pointer");
     f.prepare("visible_set"); sq_pushbool(vm, SQTrue); f.call(2, false); require(f.get_bool("visible_get"), "visible is aliased byte");
     f.set_float("float_set", -7.5f); require(f.get_float("float_get") == -7.5f, "player aliased float");
+    f.set_float("y_set", 3.25f);
+    require(f.get_float("y_get") == 3.25f && load<float>(f.aliased() + 12) == 3.25f &&
+            load<float>(f.aliased() + 4) == -7.5f, "player offsets use independent float aliases");
     f.set_int("int_set", 800); require(f.get_int("int_get") == 800, "player aliased integer");
     auto name = f.aliased() + 16;
     std::memcpy(name, "inline", 7); store<uint32_t>(name + 16, 6); store<uint32_t>(name + 20, 15);
@@ -271,26 +283,26 @@ void coercing_string_fields(HSQUIRRELVM vm) {
 void malformed_descriptors(HSQUIRRELVM vm) {
     Top restore(vm); const auto base = sq_gettop(vm); Fixture f(vm);
     // Directly exercise malformed ABI inputs that source APIs do not bounds-check.
-    require(!kinoko_cact_layer_get_int((struct SQVM*)(uintptr_t)(0)), "null VM guard");
-    require(!kinoko_c2dlayout_get_int((struct SQVM*)(uintptr_t)(address(vm))), "empty stack guard");
+    require(!kinoko_cact_layer_get_int(nullptr), "null VM guard");
+    require(!kinoko_c2dlayout_get_int(vm), "empty stack guard");
     int32_t offset = -999;
-    f.instance.push(); require(!(int32_t)(intptr_t)kinoko_c2dlayout_property_offset((struct SQVM*)(uintptr_t)(address(vm)), &offset), "missing descriptor guard");
+    f.instance.push(); require(!kinoko_c2dlayout_property_offset(vm, &offset), "missing descriptor guard");
     require(offset == -999, "failed descriptor leaves output unchanged");
     sq_newuserdata(vm, 1);
-    require(!(int32_t)(intptr_t)kinoko_cact_layer_property_offset((struct SQVM*)(uintptr_t)(address(vm)), &offset), "short descriptor cannot read four bytes");
+    require(!kinoko_cact_layer_property_offset(vm, &offset), "short descriptor cannot read four bytes");
     require(offset == -999, "short descriptor leaves output unchanged");
     sq_pop(vm, 1); sq_pushinteger(vm, 123);
-    require(!kinoko_c2dlayout_get_float((struct SQVM*)(uintptr_t)(address(vm))), "wrong descriptor type rejected");
+    require(!kinoko_c2dlayout_get_float(vm), "wrong descriptor type rejected");
     sq_pop(vm, 1); auto descriptor = sq_newuserdata(vm, 4); store<int32_t>(descriptor, 21);
     const auto before = f.native;
-    require(!kinoko_cact_layer_set_bool((struct SQVM*)(uintptr_t)(address(vm))), "missing setter value rejected");
+    require(!kinoko_cact_layer_set_bool(vm), "missing setter value rejected");
     require(f.native == before, "malformed setter did not write native memory");
     sq_settop(vm, base);
     sq_pushnull(vm); sq_newuserdata(vm, 4);
-    require(!(int32_t)(intptr_t)kinoko_c2dlayout_property_offset((struct SQVM*)(uintptr_t)(address(vm)), &offset), "wrong receiver type rejected");
+    require(!kinoko_c2dlayout_property_offset(vm, &offset), "wrong receiver type rejected");
     sq_settop(vm, base);
     f.instance.push(); sq_setinstanceup(vm, -1, nullptr); sq_newuserdata(vm, 4);
-    require(!(int32_t)(intptr_t)kinoko_c2dlayout_property_offset((struct SQVM*)(uintptr_t)(address(vm)), &offset), "null native pointer rejected");
+    require(!kinoko_c2dlayout_property_offset(vm, &offset), "null native pointer rejected");
     sq_settop(vm, base); f.require_canaries();
 }
 }
