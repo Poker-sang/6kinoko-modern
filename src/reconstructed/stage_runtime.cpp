@@ -118,7 +118,7 @@ extern "C" int32_t kinoko_stages_draw() {
             kinoko_trace_i32("4660c0:active", load<int32_t>(runtime.bytes(&RuntimeRecord::stage_active)));
             kinoko_trace_i32("4660c0:suspend", load<int32_t>(runtime.bytes(&RuntimeRecord::hidden)));
             kinoko_trace_i32("4660c0:act", diagnostic_address(act));
-            if (act) kinoko::script::diagnostic_name("4660c0:act-name",document_name(act));
+            if (act) kinoko::script::diagnostic_name("4660c0:act-name", kinoko_act_document_name(act));
         }
         result = kinoko_act_draw(resource, 0.0f, 0.0f);
     }
@@ -130,7 +130,7 @@ extern "C" KinokoStageOwner* kinoko_stage_load(const char* file_name) try {
     const auto trace_index = ++trace_count;
     if (trace_index <= 8) {
         kinoko_trace("466100:entry");
-        kinoko::script::diagnostic_name("466100:file",file_name);
+        kinoko::script::diagnostic_name("466100:file", file_name);
     }
     std::unique_ptr<KinokoStageOwner, decltype(&kinoko_stage_owner_destroy)> allocation(
         static_cast<KinokoStageOwner*>(std::calloc(1, sizeof(OwnerRecord))), kinoko_stage_owner_destroy);

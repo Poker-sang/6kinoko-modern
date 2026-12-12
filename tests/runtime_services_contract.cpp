@@ -1,4 +1,5 @@
 #include "kinoko/runtime_paths.h"
+#include "allocation_failure.hpp"
 #include "retained_fixture.hpp"
 #include <fstream>
 #include <SDL3/SDL_filesystem.h>
@@ -85,9 +86,23 @@ int main() {
     kinoko_clock_delay(1);
     CHECK(static_cast<uint32_t>(kinoko_clock_milliseconds()-before)<10000);
     kinoko_frame_timer_initialize();
-    auto* frame=kinoko_frame_timer_register();
-    CHECK(frame);
-    CHECK(kinoko_frame_timer_unregister(frame)==1);
+    using kinoko::test::allocations_before_failure;
+    auto* first = kinoko_frame_timer_register();
+    CHECK(first);
+    for (int count = 0; ; ++count) {
+        allocations_before_failure = count;
+        auto* frame = kinoko_frame_timer_register();
+        const bool injected = allocations_before_failure < 0;
+        allocations_before_failure = -1;
+        if (!frame) {
+            CHECK(injected);
+            continue;
+        }
+        CHECK(!injected && count > 0 && frame != first);
+        CHECK(kinoko_frame_timer_unregister(frame) == 1);
+        break;
+    }
+    CHECK(kinoko_frame_timer_unregister(first) == 1);
     CHECK(kinoko_frame_timer_unregister(nullptr)==0);
     return 0;
 }
