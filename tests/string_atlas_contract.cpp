@@ -41,8 +41,18 @@ void* kinoko_string_append_glyph(KinokoStringLayout* value) {
 
 int main() {
     Layout text{};
-    text.font_height=16; text.wrap_width=-1;
     auto* layout=reinterpret_cast<KinokoStringLayout*>(&text);
+    text.font_height = 0;
+    require(!kinoko_string_add_character(layout, "\t") && !text.cursor_x, "zero tab width is rejected");
+    text.font_height = 16;
+    text.cursor_x = INT32_MAX - 1;
+    require(!kinoko_string_add_character(layout, "\t") && text.cursor_x == INT32_MAX - 1,
+        "tab overflow preserves the cursor");
+    text.cursor_x = 64;
+    require(kinoko_string_add_character(layout, "\t") && text.cursor_x == 128,
+        "a tab on a column boundary moves to the next stop");
+    text.cursor_x = 0;
+    text.wrap_width = -1;
     require(!kinoko_string_add_character(layout,"<"),"skipped glyph on an empty page returns");
     require(uploads==1 && kinoko_string_atlas_size(layout)==1,"empty page is tried once");
     require(kinoko_string_add_character(layout,"A")==1 && text.cursor_x==18,"next visible glyph succeeds");

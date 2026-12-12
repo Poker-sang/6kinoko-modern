@@ -1,4 +1,4 @@
-#include "kinoko/critical_section.h"
+#include "kinoko/graphics_lock.hpp"
 #include "kinoko/graphics_device.h"
 #include "kinoko/string_font.h"
 #include "kinoko/texture_store.h"
@@ -12,18 +12,13 @@
 #include "stb_truetype.h"
 #include "kinoko/graphics_api.hpp"
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
-#include <new>
 #include <vector>
-#include <list>
 
 namespace {
 using Renderer=kinoko::text::FontRenderer;
-struct GraphicsLock {
-    GraphicsLock() { kinoko_graphics_lock.native->lock(); }
-    ~GraphicsLock() { kinoko_graphics_lock.native->unlock(); }
-};
+using kinoko::graphics::Lock;
+using kinoko::graphics::failed;
 struct FontData {
     std::vector<unsigned char> bytes = kinoko::runtime::read_staged_file("fonts/NotoSansCJKjp-Regular.otf");
     stbtt_fontinfo font{};
@@ -40,7 +35,10 @@ struct FontSession {
         r->cursor_x=int32_t(r->edge)+r->margin_left;r->cursor_y=int32_t(r->edge)+r->margin_top;
         r->gradient=r->bitmap;r->clear_pixels();
     }
-    ~FontSession(){r->clear_pixels();}
+    ~FontSession() {
+        r->output = r->destination = nullptr;
+        r->clear_pixels();
+    }
 };
 void glyph(Renderer* r,uint32_t character,int32_t& width,int32_t& height) {
     const auto& f=font();const float scale=stbtt_ScaleForPixelHeight(&f,float(std::max(1,r->font_height)));
@@ -96,81 +94,76 @@ void outline(Renderer* r,const uint32_t* source,uint32_t* destination) {
             }
         }
 }
-}
-extern "C" void kinoko_string_font_rasterize(Renderer* r,const char* character,int32_t* width,int32_t* height) {
-    const bool edge=r->edge!=0;
+
+kinoko::text::GlyphExtent rasterize(Renderer* r, const char* character, uint32_t* pixels) {
+    const bool edge = r->edge != 0;
     std::vector<uint32_t> temporary;
-    if(edge) {
-        temporary.resize(size_t(r->stride)*r->bound_height);
-        r->output = temporary.data();
-    }
+    if (edge) temporary.resize(size_t(r->stride) * r->bound_height);
+    FontSession session(r);
+    r->destination = pixels;
+    r->output = edge ? temporary.data() : pixels;
     // Empty input and skipped markup retain their transparent outline cell.
-    kinoko::text::GlyphExtent extent{edge,edge};
-    {
-        FontSession session(r);
-        if(character && *character && *character!='<') {
-            int32_t w=0,h=0;
-            glyph(r,kinoko::text::codepoint(character),w,h);
-            extent=kinoko::text::atlas_glyph_extent(w,h,edge,r->bound_width,r->bound_height);
-        }
+    kinoko::text::GlyphExtent extent{edge, edge};
+    if (character && *character && *character != '<') {
+        int32_t w = 0, h = 0;
+        glyph(r, kinoko::text::codepoint(character), w, h);
+        extent = kinoko::text::atlas_glyph_extent(w, h, edge, r->bound_width, r->bound_height);
     }
-    if(edge && extent.width && extent.height) outline(r,temporary.data(),
-        static_cast<uint32_t*>(r->destination));
-    if(width) *width=extent.width;
-    if(height) *height=extent.height;
+    if (edge && extent.width && extent.height) outline(r, r->output, r->destination);
+    return extent;
 }
+}
+
 extern "C" int32_t kinoko_string_font_texture(Renderer* r) {
+    constexpr int size = 512;
     kinoko::ComOwner<kinoko::graphics::Texture> texture;
-    kinoko::graphics::Texture* value=nullptr;
-    {
-        GraphicsLock lock;
-        if(kinoko::graphics::failed(kinoko::graphics::create_texture(kinoko_graphics.device,512,512,1,0,
-            kinoko::graphics::format_a8r8g8b8,kinoko::graphics::pool_managed,&value))) return 0;
+    try {
+        r->bound_height = r->bound_width = r->stride = size;
+        FontSession session(r);
+        Lock lock;
+        if (failed(kinoko::graphics::create_texture(kinoko_graphics.device, size, size, 1, 0,
+            kinoko::graphics::format_a8r8g8b8, kinoko::graphics::pool_managed, texture.put()))) return 0;
+        kinoko::graphics::MappedPixels rect{};
+        if (failed(texture->LockRect(0, &rect, nullptr, 0))) return 0;
+        std::memset(rect.pBits, 0, size_t(rect.Pitch) * size);
+        if (failed(texture->UnlockRect(0))) return 0;
+    } catch (const std::exception&) {
+        return 0;
     }
-    texture.reset(value);
-    {
-        GraphicsLock lock;kinoko::graphics::MappedPixels rect{};
-        if(kinoko::graphics::failed(value->LockRect(0,&rect,nullptr,0))) return 0;
-        std::memset(rect.pBits,0,4*512*512);
-        r->output = static_cast<uint32_t*>(rect.pBits);
-        r->destination = static_cast<uint32_t*>(rect.pBits);
-        r->bound_height = 512;
-        r->bound_width = 512;
-        r->stride = static_cast<int32_t>(rect.Pitch/4);
-        kinoko_string_font_rasterize(r, "", nullptr, nullptr);
-        value->UnlockRect(0);
-    }
-    const int32_t handle=kinoko_texture_register(value,512,512);
-    if(handle) texture.detach();
+    const auto handle = kinoko_texture_register(texture.get(), size, size);
+    if (handle) texture.detach();
     return handle;
 }
+
 extern "C" void kinoko_string_font_upload(Renderer* r,int32_t handle,const char* character,
                                           int32_t x,int32_t y,int32_t* width,int32_t* height) {
-    if(handle<=0 || handle>=KINOKO_TEXTURE_CAPACITY) return;
-    auto* texture=static_cast<kinoko::graphics::Texture*>(kinoko_texture_slots[handle].texture);
-    if(!texture) return;
-    GraphicsLock lock;
-    kinoko::ComOwner<kinoko::graphics::Surface> surface;
-    kinoko::graphics::Surface* value=nullptr;
-    if(kinoko::graphics::failed(texture->GetSurfaceLevel(0,&value))) return;
-    surface.reset(value);kinoko::graphics::SurfaceDescription description{};value->GetDesc(&description);surface.reset();
-    kinoko::graphics::PixelRect region{x,y,static_cast<int32_t>(description.Width),static_cast<int32_t>(description.Height)};
-    kinoko::graphics::MappedPixels rect{};
-    if(kinoko::graphics::failed(texture->LockRect(0,&rect,&region,0))) return;
+    if (!width || !height) return;
+    *width = *height = 0;
+    if (handle <= 0 || handle >= KINOKO_TEXTURE_CAPACITY || x < 0 || y < 0) return;
+    Lock lock;
+    const auto& slot = kinoko_texture_slots[handle];
+    if (!slot.texture || uint32_t(x) >= slot.width || uint32_t(y) >= slot.height) return;
+    r->bound_height = static_cast<int32_t>(slot.height) - y;
+    r->bound_width = static_cast<int32_t>(slot.width) - x;
+    r->stride = r->bound_width;
+    // Complete all fallible font work before mapping the texture. A failed
+    // glyph cannot leave a mapped atlas or publish a partial rectangle.
     try {
-        std::vector<unsigned char> pixels(size_t(description.Height-y)*rect.Pitch);
-        r->output = reinterpret_cast<uint32_t*>(pixels.data());
-        r->destination = reinterpret_cast<uint32_t*>(pixels.data());
-        r->bound_height = static_cast<int32_t>(description.Height-y);
-        r->bound_width = static_cast<int32_t>(description.Width-x);
-        r->stride = static_cast<int32_t>(rect.Pitch/4);
-        kinoko_string_font_rasterize(r, character, width, height);
-        const uint32_t bytes_per_pixel=rect.Pitch/description.Width;
-        for(int32_t row=0;row<*height;++row)
-            kinoko::copy_bytes(static_cast<unsigned char*>(rect.pBits)+row*rect.Pitch,
-                (description.Width-x)*bytes_per_pixel,pixels.data()+row*rect.Pitch,
-                *width*bytes_per_pixel);
-    } catch(...) { texture->UnlockRect(0);throw; }
-    texture->UnlockRect(0);
+        std::vector<uint32_t> pixels(size_t(r->stride) * r->bound_height);
+        const auto extent = rasterize(r, character, pixels.data());
+        if (!extent.width || !extent.height) return;
+        const kinoko::graphics::PixelRect region{x, y, x + extent.width, y + extent.height};
+        kinoko::graphics::MappedPixels rect{};
+        if (failed(slot.texture->LockRect(0, &rect, &region, 0))) return;
+        for (int32_t row = 0; row < extent.height; ++row) {
+            std::memcpy(static_cast<unsigned char*>(rect.pBits) + size_t(row) * rect.Pitch,
+                        pixels.data() + size_t(row) * r->stride, size_t(extent.width) * sizeof(uint32_t));
+        }
+        if (failed(slot.texture->UnlockRect(0))) return;
+        *width = extent.width;
+        *height = extent.height;
+    } catch (const std::exception&) {
+        return;
+    }
 }
 

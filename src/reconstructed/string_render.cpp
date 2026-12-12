@@ -70,9 +70,12 @@ extern "C" int32_t kinoko_string_add_character(KinokoStringLayout* layout,const 
     auto& text=*reinterpret_cast<LayoutRecord*>(layout);
     int32_t cursor=text.cursor_x;
     const auto font_height=text.font_height;
-    if(*character=='\t') {
-        const int32_t tab=4*font_height;
-        text.cursor_x = cursor+tab-cursor%tab;
+    if (*character == '\t') {
+        if (font_height <= 0) return 0;
+        const auto tab = int64_t{4} * font_height;
+        const auto next = cursor + tab - cursor % tab;
+        if (next > INT32_MAX) return 0;
+        text.cursor_x = static_cast<int32_t>(next);
         return 1;
     }
     if(*character=='\n') {
