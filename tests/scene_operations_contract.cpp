@@ -26,6 +26,13 @@ int32_t __fastcall draw(KinokoRenderLayer* layer, void* unused, KinokoCamera* vi
     return 1;
 }
 const KinokoRenderLayerMethods methods{draw};
+int32_t __fastcall replace_queue(KinokoRenderLayer* layer, void* unused, KinokoCamera* view) {
+    draw(layer, unused, view);
+    kinoko_clear_render_queue();
+    CHECK(kinoko_scene_create_render_layer("actor_front"));
+    return 1;
+}
+const KinokoRenderLayerMethods replacing{replace_queue};
 std::array<Layer,6> layers{{{&methods,0},{&methods,1},{&methods,2},{&methods,3},{&methods,4},{&methods,5}}};
 void movement() {
     camera={}; camera.bounds={0,0,100,100};
@@ -94,6 +101,12 @@ void rendering() {
     CHECK(map_lookups==4 && kinoko_render_queue_size()==7);
     kinoko_draw_render_queue(objects.camera);
     CHECK((draw_order==std::vector<int>{0,1,2,3,4,4,5}));
+    layers[0].methods = &replacing;
+    draw_order.clear();
+    kinoko_draw_render_queue(objects.camera);
+    CHECK((draw_order == std::vector<int>{0}) && kinoko_render_queue_size() == 1);
+    kinoko_draw_render_queue(objects.camera);
+    CHECK((draw_order == std::vector<int>{0, 2}));
     kinoko_clear_render_queue(); CHECK(kinoko_render_queue_size()==0);
     for(size_t i=0;i<layers.size();++i) CHECK(layers[i].id==static_cast<int>(i));
 }

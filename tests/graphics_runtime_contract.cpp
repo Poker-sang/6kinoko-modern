@@ -54,6 +54,32 @@ int main() {
     listeners.notify(KINOKO_DEVICE_AFTER_RESET);
     if (calls != std::vector<int>{2} || first.id != 1) return 5;
 
+    struct Mutation {
+        kinoko::graphics::DeviceListeners& listeners;
+        KinokoDeviceListener& removed;
+        KinokoDeviceListener& added;
+        KinokoDeviceListener self{};
+    };
+    Owner third{3, &calls, {}};
+    third.listener = {&third, before, after};
+    Mutation change{listeners, first.listener, third.listener};
+    change.self = {&change, [](void* context) {
+        auto& m = *static_cast<Mutation*>(context);
+        m.listeners.remove(&m.self);
+        m.listeners.remove(&m.removed);
+        m.listeners.add(&m.added);
+        m.listeners.notify(KINOKO_DEVICE_AFTER_RESET);
+    }, nullptr};
+    calls.clear();
+    listeners.add(&change.self);
+    listeners.add(&first.listener);
+    listeners.add(&second.listener);
+    listeners.notify(KINOKO_DEVICE_BEFORE_RESET);
+    if (calls != std::vector<int>{12, 13, 2}) return 9;
+    calls.clear();
+    listeners.notify(KINOKO_DEVICE_BEFORE_RESET);
+    if (calls != std::vector<int>{2, 3}) return 10;
+
     // The device retains its own references across a failed fullscreen switch.
     kinoko::graphics::Surface back(nullptr), depth(nullptr);
     KinokoRenderer renderer{};

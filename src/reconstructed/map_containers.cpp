@@ -43,6 +43,7 @@ extern "C" void kinoko_map_containers_assign(KinokoMapManager* destination, Kino
 }
 extern "C" KinokoRenderLayer* kinoko_map_append_render(KinokoMapManager* manager, KinokoActLayout* layout) {
     auto& layers = state(manager).layers;
+    if (layers.size() == layers.max_size()) return nullptr;
     try {
         layers.push_back({render_layer_vtable, layout});
         return reinterpret_cast<KinokoRenderLayer*>(&layers.back());
