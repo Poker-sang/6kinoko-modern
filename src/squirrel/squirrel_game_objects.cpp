@@ -26,6 +26,7 @@ static_assert(sizeof(ActCallback)==sizeof(kinoko::act::ActCallbackRecord));
 static_assert(offsetof(ActCallback,closure)==3*sizeof(void*));
 static_assert(sizeof(ResourceRoot)==3*sizeof(void*));
 constexpr size_t resource_root_offset = offsetof(kinoko::act::RuntimeRecord, vm);
+static_assert(resource_root_offset + offsetof(ResourceRoot, root) == offsetof(kinoko::act::RuntimeRecord, environment));
 constexpr size_t script_data_offset = offsetof(kinoko::act::ScriptStorageRecord, bytes);
 constexpr size_t script_size_offset = offsetof(kinoko::act::ScriptStorageRecord, size);
 
@@ -137,7 +138,7 @@ extern "C" void kinoko_copy_act_callback(struct SQVM* id, void* script, int32_t 
     kinoko_release_act_callback(destination);
     auto callback = read<ActCallback>(destination);
     int32_t pair[sizeof(HSQOBJECT)/sizeof(int32_t)]; write(pair, empty());
-    const auto found = kinoko_sqrat_get((void *)(intptr_t)(global), name, (void *)(pair));
+    const auto found = kinoko_sqrat_get(global, name, pair);
     // Only metadata diagnostics: no additional scripted lookup or path dereference.
     kinoko_trace_i32("act:copy-update-script", diagnostic_address(script));
     kinoko_trace_i32("act:copy-update-result", found);
@@ -151,23 +152,22 @@ extern "C" void kinoko_copy_act_callback(struct SQVM* id, void* script, int32_t 
         upstream::sqrat_retain_function(vm, callback.environment, callback.closure);
         write(destination, callback);
     }
-    kinoko_sqrat_release_pair((struct SQVM *)(intptr_t)(id), pair);
+    kinoko_sqrat_release_pair(vm, pair);
 }
-extern "C" int32_t kinoko_bind_act_resource_root(void* resource, struct SQVM* id, const int32_t* pair) {
-    if (!resource || !id || !pair) return 0;
+extern "C" int32_t kinoko_bind_act_resource_root(void* resource, SQVM* vm, const int32_t* pair) {
+    if (!resource || !vm || !pair) return 0;
     auto incoming = read<HSQOBJECT>(pair);
     if (incoming._type != OT_TABLE || !data_bits(incoming)) return 0;
-    auto vm = id;
     auto* storage = bytes(resource) + resource_root_offset;
     auto previous = read<ResourceRoot>(storage);
     // Snapshot and acquire BEFORE release: pair may be this resource's own root
     // and that root may have its last live handle in the resource.
     sq_addref(vm, &incoming);
-    if ((previous.root._type & SQOBJECT_REF_COUNTED) && data_bits(previous.root))
-        sq_release(vm, &previous.root);
-    write(storage, ResourceRoot{id, incoming});
+    if (previous.vm && (previous.root._type & SQOBJECT_REF_COUNTED) && data_bits(previous.root))
+        sq_release(previous.vm, &previous.root);
+    write(storage, ResourceRoot{vm, incoming});
     kinoko_trace_i32("450e30:root-resource", diagnostic_address(resource));
-    kinoko_trace_i32("450e30:root-vm", diagnostic_address(id));
+    kinoko_trace_i32("450e30:root-vm", diagnostic_address(vm));
     return 1;
 }
 static int32_t execute_embedded_act_script(struct SQVM* id, void* script, const int32_t* environment, int runs) {

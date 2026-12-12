@@ -4,6 +4,7 @@
 #include "kinoko/directory_search.h"
 #include "kinoko/legacy_string.hpp"
 #include "kinoko/stage_records.hpp"
+#include "kinoko/squirrel_game_objects.h"
 #include "kinoko/squirrel_pair.hpp"
 #include "allocation_failure.hpp"
 #include "squirrel_bridge_test_support.hpp"
@@ -16,6 +17,29 @@ namespace {
 KinokoDirectorySearch search{};
 int closes;
 bool fail_insert, fail_close;
+
+struct RebindingDocument {
+    kinoko::stage::DocumentPrefix prefix;
+    KinokoActRuntime* runtime;
+    Pair& replacement;
+};
+
+void* __fastcall rebind_on_delete(KinokoActDocument* storage, void*, unsigned char flags) {
+    auto& document = *reinterpret_cast<RebindingDocument*>(storage);
+    auto& table = document.replacement;
+    require(flags == 1 && kinoko_bind_act_resource_root(document.runtime, table.vm, table.data()),
+            "document destructor rebinds the resource to an independent VM");
+    return nullptr;
+}
+
+void check_last_reference(Pair& table) {
+    auto value = table.get();
+    table.push();
+    const auto last = sq_release(table.vm, &value);
+    sq_addref(table.vm, &value);
+    sq_pop(table.vm, 1);
+    require(last == SQTrue, "only the fixture retains the table in its owning VM");
+}
 }
 
 extern "C" {
@@ -70,17 +94,24 @@ int main() {
     require(kinoko_act_find_first(runtime, "owned") == 2, "subsequent search has a new ID");
 
     Machine machine;
-    auto* vm = record.vm = machine.get();
+    auto* vm = machine.get();
     Pair table(vm);
     evaluate(vm, "return { fixture = 7 };", &table);
-    auto environment = table.get();
-    sq_addref(vm, &environment);
-    kinoko::script::pair::write(record.environment.data(), environment);
+    require(kinoko_bind_act_resource_root(runtime, vm, table.data()), "bind initial environment");
+    Machine other;
+    Pair replacement(other.get());
+    sq_newtable(other.get());
+    replacement.capture();
+    kinoko::stage::DocumentVirtuals methods{{}, rebind_on_delete};
+    RebindingDocument document{{&methods}, runtime, replacement};
+    record.active_document = reinterpret_cast<KinokoActDocument*>(&document);
     require(kinoko::legacy::StringView(&record.name).assign("fixture", 7), "runtime name");
     sq_pushinteger(vm, 123);
     kinoko_act_runtime_dispose(runtime);
     require(closes == 3 && !record.find_state && !record.lock && !record.vm, "dispose all remaining owners");
     require(sq_gettop(vm) == 1 && get_integer(vm) == 123, "cleanup restores the VM stack");
+    check_last_reference(table);
+    check_last_reference(replacement);
     table.push();
     sq_pushstring(vm, "fixture", -1);
     require(SQ_FAILED(sq_rawget(vm, -2)), "cleanup removes its environment slot");

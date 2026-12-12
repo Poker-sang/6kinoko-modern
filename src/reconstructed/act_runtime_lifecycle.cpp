@@ -119,16 +119,14 @@ extern "C" KinokoActRuntime *kinoko_act_runtime_initialize(
 extern "C" void kinoko_act_runtime_dispose(KinokoActRuntime *storage) {
     if (!storage) return;
     const auto view = runtime(storage);
-    const auto vm = view.get(&RuntimeRecord::vm);
     kinoko_act_end_stage(storage, nullptr);
-    auto environment = kinoko::script::pair::read(object_bytes(view));
+    const auto environment = kinoko::script::pair::read(object_bytes(view));
     const kinoko::legacy::StringView name(view.bytes(&RuntimeRecord::name));
-    if (vm && sq_type(environment) == OT_TABLE && name.length()) {
-        const auto top = sq_gettop(vm);
+    if (auto* vm = view.get(&RuntimeRecord::vm); vm && sq_type(environment) == OT_TABLE && name.length()) {
+        kinoko::script::StackTop stack(vm);
         sq_pushobject(vm, environment);
         sq_pushstring(vm, name.data(), -1);
         sq_deleteslot(vm, -2, SQFalse);
-        sq_settop(vm, top);
     }
     delete view.get(&RuntimeRecord::find_state);
     view.set(&RuntimeRecord::find_state, static_cast<FindState *>(nullptr));
@@ -146,8 +144,9 @@ extern "C" void kinoko_act_runtime_dispose(KinokoActRuntime *storage) {
     const auto act = view.get(&RuntimeRecord::active_document);
     kinoko::act::delete_document(act);
     view.set(&RuntimeRecord::active_document, static_cast<KinokoActDocument *>(nullptr));
-    environment = kinoko::script::pair::read(object_bytes(view));
-    if (vm && (sq_type(environment) & SQOBJECT_REF_COUNTED))
+    // The virtual document destructor can replace both halves of the binding.
+    const auto current = kinoko::script::pair::read(object_bytes(view));
+    if (auto* vm = view.get(&RuntimeRecord::vm); vm && (sq_type(current) & SQOBJECT_REF_COUNTED))
         kinoko::script::pair::release(vm, object_bytes(view));
     kinoko::script::pair::reset(object_bytes(view));
     view.set(&RuntimeRecord::vm, static_cast<HSQUIRRELVM>(nullptr));
