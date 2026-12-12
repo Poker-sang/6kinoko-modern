@@ -29,7 +29,8 @@ int32_t  kinoko_sqrat_raw_set_int(struct SQVM * vm, const int32_t *object_pair, 
 int32_t  kinoko_sqrat_raw_set_float(struct SQVM * vm, const int32_t *object_pair, const char *name, float value);
 int32_t  kinoko_sqrat_raw_set_bool(struct SQVM * vm, const int32_t *object_pair, const char *name, int32_t value);
 int32_t  kinoko_sqrat_raw_set_string(struct SQVM * vm, const int32_t *object_pair, const char *name, const char *value);
-int32_t  kinoko_sqrat_set_native_closure(struct SQVM * vm, const int32_t *object_pair, const char *name, void * native_function, const int32_t *free_pair, int32_t free_count);
+int32_t kinoko_sqrat_set_native_closure(struct SQVM* vm, const int32_t* object_pair, const char* name,
+    intptr_t (*native_function)(struct SQVM*), const int32_t* free_pair, int32_t free_count);
 int32_t  kinoko_sqrat_set_offset_closure(struct SQVM * vm, const int32_t *table_pair, const char *name, int32_t offset, void * callback);
 int32_t  kinoko_sqrat_bind_int(struct SQVM * vm, const int32_t *object_pair, const char *name, int32_t value);
 int32_t  kinoko_sqrat_bind_bool(struct SQVM * vm, const int32_t *object_pair, const char *name, int32_t value);

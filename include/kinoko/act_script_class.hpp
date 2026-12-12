@@ -1,0 +1,55 @@
+#pragma once
+#include "kinoko/act_layer_storage.hpp"
+#include "kinoko/sqrat_object_bridge.h"
+#include "kinoko/squirrel_pair.hpp"
+
+namespace kinoko::act {
+// Both lookup and creation acquire an external reference. A new class also
+// stays on the VM stack while its members are installed, before publication.
+class RootClass final {
+public:
+    RootClass(SQVM* vm, void* root, const char* name)
+        : vm_(vm), name_(name), base_(vm ? sq_gettop(vm) : 0) {
+        if (!vm || !root || !name) return;
+        const LayerObjectView object(root);
+        if (!object.get(&LayerObjectRecord::vm)) return;
+        receiver_ = object.get(&LayerObjectRecord::value);
+        const auto receiver = script::pair::read(receiver_.data());
+        // In Squirrel 2.2.2 newslot can succeed without writing on other types.
+        if ((receiver._type != OT_TABLE && receiver._type != OT_CLASS) || !script::data_bits(receiver))
+            return;
+        if (kinoko_sqrat_get(root, name, value_.data()) && valid()) {
+            existing_ = true;
+            return;
+        }
+        kinoko_sqrat_release_pair(vm, value_.data());
+        if (!kinoko_sqrat_new_class(vm, value_.data()) || sq_gettop(vm) <= base_)
+            kinoko_sqrat_release_pair(vm, value_.data());
+    }
+
+    RootClass(const RootClass&) = delete;
+    RootClass& operator=(const RootClass&) = delete;
+    ~RootClass() {
+        kinoko_sqrat_release_pair(vm_, value_.data());
+        kinoko_sqrat_trim_stack(vm_, base_);
+    }
+
+    const int32_t* data() const noexcept { return value_.data(); }
+    bool existing() const noexcept { return existing_; }
+    bool valid() const noexcept {
+        const auto value = script::pair::read(data());
+        return value._type == OT_CLASS && script::data_bits(value);
+    }
+    bool publish() const {
+        return valid() && (existing_ || kinoko_sqrat_set_pair(vm_, receiver_.data(), name_, data()));
+    }
+
+private:
+    SQVM* vm_;
+    const char* name_;
+    SQInteger base_;
+    ScriptValueStorage receiver_{};
+    ScriptValueStorage value_{static_cast<int32_t>(OT_NULL)};
+    bool existing_ = false;
+};
+}

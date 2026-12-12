@@ -189,19 +189,19 @@ extern "C" int32_t kinoko_sqrat_raw_set_float(struct SQVM * vm, const int32_t* o
 }
 extern "C" int32_t kinoko_sqrat_bind_string(struct SQVM * vm, const int32_t* object, const char* name, const char* value) { return set_string(vm, object, name, value, false); }
 extern "C" int32_t kinoko_sqrat_raw_set_string(struct SQVM * vm, const int32_t* object, const char* name, const char* value) { return set_string(vm, object, name, value, true); }
-extern "C" int32_t kinoko_sqrat_set_native_closure(struct SQVM * id, const int32_t* object, const char* name, void * function, const int32_t* free_pair, int32_t free_count) {
+extern "C" int32_t kinoko_sqrat_set_native_closure(SQVM* vm, const int32_t* object, const char* name,
+    SQFUNCTION function, const int32_t* free_pair, int32_t free_count) {
     // The recovered interface accepts ONE optional pair, not an array of pairs.
     // Larger counts used to consume the name/receiver and underflow the stack.
-    if (!id || !object || !name || !function || free_count < 0 || free_count > 1 ||
+    if (!vm || !object || !name || !function || free_count < 0 || free_count > 1 ||
         (free_count && !free_pair)) return 0;
-    auto vm = static_cast<SQVM *>(id);
     const auto receiver = read<HSQOBJECT>(object);
     HSQOBJECT capture; sq_resetobject(&capture);
     if (free_count) capture = read<HSQOBJECT>(free_pair);
     TrimStack stack(vm);
     sq_pushobject(vm, receiver); sq_pushstring(vm, name, -1);
     if (free_count) sq_pushobject(vm, capture);
-    sq_newclosure(vm, reinterpret_cast<SQFUNCTION>(function), free_count);
+    sq_newclosure(vm, function, free_count);
     return SQ_SUCCEEDED(sq_newslot(vm, -3, SQFalse));
 }
 extern "C" int32_t kinoko_sqrat_set_offset_closure(struct SQVM * id, const int32_t* table, const char* name, int32_t offset, void * function) {
@@ -259,17 +259,18 @@ extern "C" struct SQVM * kinoko_sqrat_bind_object_function(void * storage, const
     if (!storage) return nullptr;
     ObjectView object(storage);
     auto vm = object.vm();
-    if (!vm || !function || size < 0 || (size && !source)) return nullptr;
+    if (!vm || !name || !function || size < 0 || (size && !source)) return nullptr;
+    const auto receiver = object.value();
+    if ((receiver._type != OT_CLASS && receiver._type != OT_TABLE) || !data_bits(receiver)) return nullptr;
+    TrimStack stack(vm);
     kinoko::script::diagnostic_name("415550:name", name);
     kinoko_trace_i32("415550:size", size);
     kinoko_trace_i32("415550:native", diagnostic_address(function));
-    // Execute Sqrat's actual BindFunc body, including userdata copy, closure,
-    // publication and pop. The legacy entry returns VM, not BindFunc's void.
-    kinoko::script::upstream::sqrat_bind_function(vm, object.value(),
-        static_cast<const char *>(name), static_cast<const void *>(source), static_cast<size_t>(size),
+    const bool published = kinoko::script::upstream::sqrat_bind_function(vm, receiver,
+        name, source, static_cast<size_t>(size),
         reinterpret_cast<SQFUNCTION>(function), (static_slot & 255) != 0);
     trace_pair("415550:after-pop-type", "415550:after-pop-data", object.value());
-    return vm;
+    return published ? vm : nullptr;
 }
 extern "C" void * __fastcall kinoko_sqrat_copy_object(void * receiver, void*, void * output) {
     const ObjectView object(receiver);

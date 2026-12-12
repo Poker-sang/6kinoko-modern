@@ -1,6 +1,6 @@
 #include "kinoko/sqrat_object_bridge.h"
-#include "kinoko/act_layer_storage.hpp"
-#include "kinoko/squirrel_pair.hpp"
+#include "kinoko/act_script_class.hpp"
+#include "kinoko/squirrel_binding_detail.hpp"
 #include "squirrel_bridge_test_support.hpp"
 #include <cstdlib>
 
@@ -136,14 +136,59 @@ void setters(HSQUIRRELVM vm) {
     // 2.2.2 sq_newslot on an instance returns SQ_OK without publishing a slot.
     // The old diagnostic readback triggered _get even though the setter did not.
     require(kinoko_sqrat_bind_int(vm, instance.data(), "pl", 42), "preserve instance newslot return");
+    auto receiver = borrowed(instance);
+    const kinoko::act::RootClass rejected(vm, &receiver, "NotAClassSlot");
+    require(!rejected.valid() && !rejected.publish(), "do not cache a nonpublishing instance slot");
+    instance.push();
+    require(!kinoko::script::binding::bind_method(vm, "pl", static_cast<void*>(&receiver), captured),
+            "reject a method on an instance even when newslot would return success");
+    top(vm, base + 1, "rejected method preserves receiver");
+    sq_pop(vm, 1);
     evaluate(vm, "if (bridge_reads != 0) throw \"diagnostics invoked _get\";");
     require(kinoko_sqrat_set_pair(vm, root.data(), "bridge_instance", instance.data()), "publish instance");
     evaluate(vm, "if (bridge_instance.value != 7) throw \"raw field\";");
     Pair not_object(vm); sq_pushinteger(vm, 3); not_object.capture();
     require(!kinoko_sqrat_raw_set_string(vm, not_object.data(), "key", "text"), "wrong receiver fails");
-    require(!kinoko_sqrat_set_native_closure(vm, root.data(), "bad", reinterpret_cast<void*>(captured), not_object.data(), 2), "reject more captures than supplied");
-    require(!kinoko_sqrat_set_native_closure(vm, root.data(), "bad", reinterpret_cast<void*>(captured), nullptr, 1), "reject missing capture");
+    require(!kinoko_sqrat_set_native_closure(vm, root.data(), "bad", captured, not_object.data(), 2), "reject more captures than supplied");
+    require(!kinoko_sqrat_set_native_closure(vm, root.data(), "bad", captured, nullptr, 1), "reject missing capture");
     top(vm, base, "all setter success and failure stacks restored");
+}
+void class_registration(HSQUIRRELVM vm) {
+    using kinoko::act::RootClass;
+    Top restore(vm);
+    Pair table(vm), found(vm);
+    sq_newtable(vm);
+    table.capture();
+    auto root = borrowed(table);
+    sq_pushinteger(vm, 47);
+    const auto base = sq_gettop(vm);
+    HSQOBJECT retained{};
+    {
+        const RootClass unfinished(vm, &root, "Example");
+        require(unfinished.valid() && !unfinished.existing(), "start publishing a class");
+        retained = kinoko::script::pair::read(unfinished.data());
+        sq_addref(vm, &retained);
+        require(!kinoko_sqrat_set_native_closure(vm, unfinished.data(), "Broken", nullptr, nullptr, 0),
+                "reject a failed method before publication");
+    }
+    top(vm, base, "unpublished class leaves prior stack entries intact");
+    require(sq_release(vm, &retained) == SQTrue, "failed registration dropped its external reference");
+    require(!kinoko_sqrat_get(&root, "Example", found.data()), "failed class is absent from receiver");
+    {
+        const RootClass created(vm, &root, "Example");
+        require(created.valid() && !created.existing(), "failed registration can be retried");
+        require(kinoko_sqrat_set_native_closure(vm, created.data(), "Plain", plain, nullptr, 0) && created.publish(),
+                "commit a complete class");
+    }
+    require(kinoko_sqrat_get(&root, "Example", found.data()), "new class remains rooted");
+    {
+        const RootClass existing(vm, &root, "Example");
+        require(existing.existing() && existing.publish(), "reuse a published class");
+        const auto klass = kinoko::script::pair::read(existing.data());
+        require(klass._unVal.pClass == found.get()._unVal.pClass, "retry preserves class identity");
+    }
+    top(vm, base, "new and reused classes balance the stack");
+    require(get_integer(vm) == 47, "class registration preserves caller values");
 }
 void delegates(HSQUIRRELVM vm) {
     Top restore(vm); const auto base = sq_gettop(vm);
@@ -171,8 +216,8 @@ void closures(HSQUIRRELVM vm) {
     Top restore(vm); const auto base = sq_gettop(vm);
     Pair root(vm), capture(vm); sq_pushroottable(vm); root.capture();
     sq_pushinteger(vm, 40); capture.capture();
-    require(kinoko_sqrat_set_native_closure(vm, root.data(), "bridge_capture", reinterpret_cast<void*>(captured), capture.data(), 1), "register one captured pair");
-    require(kinoko_sqrat_set_native_closure(vm, root.data(), "bridge_plain", reinterpret_cast<void*>(plain), nullptr, 0), "register no captures");
+    require(kinoko_sqrat_set_native_closure(vm, root.data(), "bridge_capture", captured, capture.data(), 1), "register one captured pair");
+    require(kinoko_sqrat_set_native_closure(vm, root.data(), "bridge_plain", plain, nullptr, 0), "register no captures");
     require(kinoko_sqrat_set_offset_closure(vm, root.data(), "bridge_offset", 30, reinterpret_cast<void*>(captured)), "register offset userdata");
     auto object = borrowed(root);
     std::array<unsigned char, 8> source{}; store<int32_t>(source.data() + 1, 70);
@@ -223,6 +268,7 @@ int main() {
         for (int repeat = 0; repeat < 8; ++repeat) {
             virtual_entries(machine.get());
             ownership(machine.get()); setters(machine.get()); delegates(machine.get());
+            class_registration(machine.get());
             closures(machine.get()); callback(machine.get());
             // Source Function must use the child's actual VM and restore the
             // outer receiver even on the error-handler path.

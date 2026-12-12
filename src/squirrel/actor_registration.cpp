@@ -15,27 +15,27 @@ using namespace kinoko::script::binding;
 template<class Function> void* entry(Function function) {
     return reinterpret_cast<void*>(function);
 }
-struct ActorMethod { const char* name; void* target; void* wrapper; };
+struct ActorMethod { const char* name; void* target; SQFUNCTION wrapper; };
 enum class FieldKind { Integer, Float, Boolean };
 struct ActorField { const char* name; int32_t offset; FieldKind kind; int32_t flags; };
 // Original 460E00 registration order and storage offsets. In particular,
 // isActive/isStatic share one byte; InterrputCollisionCallback is not a typo here.
 const ActorMethod methods[] = {
-    {"Release", entry(&kinoko_actor_release), entry(&kinoko_sqplus_void_method)},
-    {"Reset", entry(&kinoko_actor_reset_method), entry(&kinoko_sqplus_void_method)},
-    {"SetUpdateFunction", entry(&kinoko_actor_set_update_callback), entry(&kinoko_sqplus_object_method)},
-    {"SetCollisionCallbackFunction", entry(&kinoko_actor_set_collision_callback), entry(&kinoko_sqplus_object_method)},
-    {"InterrputCollisionCallback", entry(&kinoko_actor_interrupt_collision), entry(&kinoko_sqplus_void_method)},
-    {"SetTake", entry(&kinoko_actor_set_take_method), entry(&kinoko_sqplus_integer_method)},
-    {"SetStep", entry(&kinoko_actor_set_step_method), entry(&kinoko_sqplus_object_method)},
-    {"SetChipFlag", entry(&kinoko_actor_set_chip_flags), entry(&kinoko_sqplus_integer_method)},
-    {"SetChipBoundType", entry(&kinoko_actor_set_chip_bound_type), entry(&kinoko_sqplus_integer_method)},
-    {"GetChipID", entry(&kinoko_actor_get_chip_id), entry(&kinoko_sqplus_integer_method)},
-    {"GetChipFlag", entry(&kinoko_actor_get_chip_flags), entry(&kinoko_sqplus_integer_result_method)},
-    {"IsExistChip", entry(&kinoko_actor_has_chip), entry(&kinoko_sqplus_rectangle_method)},
-    {"ResetPriority", entry(&kinoko_actor_reset_priority_method), entry(&kinoko_sqplus_integer_method)},
-    {"SyncAnimation", entry(&kinoko_actor_sync_animation), entry(&kinoko_sqplus_object_method)},
-    {"Move", entry(&kinoko_method_actor_move), entry(&kinoko_sqplus_move_method)},
+    {"Release", entry(&kinoko_actor_release), kinoko_sqplus_void_method},
+    {"Reset", entry(&kinoko_actor_reset_method), kinoko_sqplus_void_method},
+    {"SetUpdateFunction", entry(&kinoko_actor_set_update_callback), kinoko_sqplus_object_method},
+    {"SetCollisionCallbackFunction", entry(&kinoko_actor_set_collision_callback), kinoko_sqplus_object_method},
+    {"InterrputCollisionCallback", entry(&kinoko_actor_interrupt_collision), kinoko_sqplus_void_method},
+    {"SetTake", entry(&kinoko_actor_set_take_method), kinoko_sqplus_integer_method},
+    {"SetStep", entry(&kinoko_actor_set_step_method), kinoko_sqplus_object_method},
+    {"SetChipFlag", entry(&kinoko_actor_set_chip_flags), kinoko_sqplus_integer_method},
+    {"SetChipBoundType", entry(&kinoko_actor_set_chip_bound_type), kinoko_sqplus_integer_method},
+    {"GetChipID", entry(&kinoko_actor_get_chip_id), kinoko_sqplus_integer_method},
+    {"GetChipFlag", entry(&kinoko_actor_get_chip_flags), kinoko_sqplus_integer_result_method},
+    {"IsExistChip", entry(&kinoko_actor_has_chip), kinoko_sqplus_rectangle_method},
+    {"ResetPriority", entry(&kinoko_actor_reset_priority_method), kinoko_sqplus_integer_method},
+    {"SyncAnimation", entry(&kinoko_actor_sync_animation), kinoko_sqplus_object_method},
+    {"Move", entry(&kinoko_method_actor_move), kinoko_sqplus_move_method},
 };
 constexpr ActorField fields[] = {
     {"timeTotal", offsetof(kinoko::actor::ActorRecord, take_duration), FieldKind::Integer, 0},
@@ -93,7 +93,7 @@ constexpr ActorField fields[] = {
 
 extern "C" int32_t kinoko_actor_register_script_class(void) {
     ObjectStorage storage{};
-    auto* actor = reinterpret_cast<int32_t*>(&storage);
+    auto* actor = &storage;
     kinoko_sqplus_define_actor_class(actor, "Actor", nullptr);
     kinoko_sqplus_object_assign(kinoko_actor_class_object(), actor);
     for (const auto& method : methods)
@@ -102,7 +102,7 @@ extern "C" int32_t kinoko_actor_register_script_class(void) {
     for (const auto& field : fields) {
         auto bind = field.kind == FieldKind::Integer ? kinoko_sqplus_bind_integer :
             field.kind == FieldKind::Float ? kinoko_sqplus_bind_float : kinoko_sqplus_bind_boolean;
-        bind(actor, descriptor, field.offset, const_cast<char*>(field.name), field.flags);
+        bind(actor, descriptor, field.offset, field.name, field.flags);
     }
     {
         LocalObject null_object;

@@ -5,6 +5,7 @@
 #include "kinoko/squirrel_vm_bootstrap.h"
 #include "kinoko/squirrel_host_object.hpp"
 #include "kinoko/squirrel_variable_record.hpp"
+#include <type_traits>
 
 extern "C" { extern struct SQVM *kinoko_primary_vm; }
 
@@ -45,7 +46,25 @@ template<class T> void store(int32_t data, const T& value) noexcept {
     store(pointer(data), value);
 }
 #endif
-inline HSQUIRRELVM current_vm() noexcept { return reinterpret_cast<HSQUIRRELVM>(kinoko_primary_vm); }
+// The receiver is on top. Plain functions capture a pointer, while member
+// wrappers also expect the receiver adjustment in a native-width Method.
+template<class Payload>
+bool bind_method(HSQUIRRELVM vm, const char* name, const Payload& payload,
+                 SQFUNCTION wrapper, SQBool static_slot = SQFalse) {
+    static_assert(std::is_same_v<Payload, void*> || std::is_same_v<Payload, Method>);
+    if (!vm || !name || !wrapper || sq_gettop(vm) == 0) return false;
+    const auto type = sq_gettype(vm, -1);
+    if (type != OT_TABLE && type != OT_CLASS) return false;
+    StackTop stack(vm);
+    sq_pushstring(vm, name, -1);
+    auto* data = sq_newuserdata(vm, sizeof(payload));
+    if (!data) return false;
+    store(data, payload);
+    sq_newclosure(vm, wrapper, 1);
+    return SQ_SUCCEEDED(sq_newslot(vm, -3, static_slot));
+}
+
+inline HSQUIRRELVM current_vm() noexcept { return kinoko_primary_vm; }
 inline int32_t add_address(int32_t base, int32_t offset) noexcept {
     return static_cast<int32_t>(static_cast<uint32_t>(base) + static_cast<uint32_t>(offset));
 }

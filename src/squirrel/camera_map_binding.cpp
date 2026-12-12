@@ -9,15 +9,12 @@
 #include "kinoko/script_registration.h"
 #include "kinoko/script_callbacks.h"
 #include "kinoko/method_entry.hpp"
-#include <cstring>
 extern "C" {
-extern struct SQVM *kinoko_primary_vm;
 void kinoko_trace_i32(const char*, int32_t);
 void kinoko_trace_squirrel_table_entries(const char*, struct SQTable*);
 intptr_t kinoko_camera_update_entry(struct SQVM*);
 }
 namespace {
-inline SQVM*& camera_vm_slot = kinoko_primary_vm;
 using namespace kinoko::script;
 using namespace kinoko::script::binding;
 template<class T> void* entry(T target) { return reinterpret_cast<void*>(target); }
@@ -66,13 +63,13 @@ void* create_class(ObjectStorage *output, SQVM *vm, const char *name,
         ObjectView(output).push(current_vm());
         kinoko_sqplus_object_capture(&temporary, -1);
         sq_pop(current_vm(), 1);
-        kinoko_sqplus_setup_hierarchy(reinterpret_cast<int32_t *>(&temporary)); // Consumes the by-value object.
+        kinoko_sqplus_setup_hierarchy(&temporary); // Consumes the by-value object.
     }
     sq_settop(vm, top);
     return output;
 }
 void construct(ClassState &state, const char *name, int32_t *descriptor) {
-    state.vm = reinterpret_cast<SQVM *>(camera_vm_slot);
+    state.vm = current_vm();
     state.name = name;
     state.unused20 = 0;
     kinoko_sqplus_object_initialize(&state.klass);
@@ -83,10 +80,10 @@ void construct(ClassState &state, const char *name, int32_t *descriptor) {
     kinoko_sqplus_object_assign(&state.klass, &temporary);
     kinoko_sqplus_object_destroy(&temporary);
 }
-template<size_t N> void bind_fields(int32_t* object, int32_t* descriptor, const Field (&fields)[N]) {
+template<size_t N> void bind_fields(ObjectStorage* object, int32_t* descriptor, const Field (&fields)[N]) {
     for (const auto& field : fields) {
         auto bind = field.integer ? kinoko_sqplus_bind_integer : kinoko_sqplus_bind_float;
-        bind(object, descriptor, field.offset, const_cast<char*>(field.name), 0);
+        bind(object, descriptor, field.offset, field.name, 0);
     }
 }
 struct CameraTarget { void *instance; void *method_slot; };
@@ -163,19 +160,17 @@ int32_t register_camera_binding_impl() {
     kinoko_sqplus_object_copy_construct(&root, kinoko_sqplus_root_object());
     construct(state, "Camera", kinoko_camera_binding_type());
     kinoko_sqplus_object_assign(kinoko_camera_map_script_symbols()->camera_class, &state.klass);
-    auto *vm = state.vm;
-    ObjectView(&state.klass).push(vm);
-    sq_pushstring(vm, "SetUpdateFunction", -1);
-    const auto target = entry(kinoko_camera_set_update_callback);
-    std::memcpy(sq_newuserdata(vm, sizeof(target)), &target, sizeof(target));
-    sq_newclosure(vm, kinoko_camera_update_entry, 1);
-    sq_newslot(vm, -3, SQFalse); sq_pop(vm, 1);
-    bind_fields(reinterpret_cast<int32_t *>(&state.klass), kinoko_camera_binding_type(), camera_fields);
+    {
+        StackTop stack(state.vm);
+        ObjectView(&state.klass).push(state.vm);
+        bind_method(state.vm, "SetUpdateFunction", entry(kinoko_camera_set_update_callback), kinoko_camera_update_entry);
+    }
+    bind_fields(&state.klass, kinoko_camera_binding_type(), camera_fields);
     const auto value = ObjectView(&state.klass).value();
-    if (data_bits(value)) {
+    if (value._type == OT_CLASS && data_bits(value)) {
         kinoko_trace_i32("camera-class:type", value._type);
         kinoko_trace_i32("camera-class:data", data_bits(value));
-kinoko_trace_squirrel_table_entries("camera-class-members", _class(value)->_members);
+        kinoko_trace_squirrel_table_entries("camera-class-members", _class(value)->_members);
     }
     kinoko_sqplus_object_destroy(&state.second_table);
     kinoko_sqplus_object_destroy(&state.first_table);
@@ -188,7 +183,7 @@ int32_t register_map_binding_impl() {
     ObjectStorage layer{};
     construct(state, "Map", kinoko_map_binding_type());
     kinoko_sqplus_object_assign(kinoko_camera_map_script_symbols()->map_class, &state.klass);
-    bind_fields(reinterpret_cast<int32_t *>(&state.klass), kinoko_map_binding_type(), map_fields);
+    bind_fields(&state.klass, kinoko_map_binding_type(), map_fields);
     // Original 46FD05 constructs exactly one local layer_name object.
     kinoko_sqplus_object_initialize(&layer);
     kinoko_sqplus_object_raw_set_name(kinoko_camera_map_script_symbols()->map_class, "layer_name", &layer);

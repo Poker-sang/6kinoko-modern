@@ -103,26 +103,22 @@ extern "C" int32_t kinoko_register_input_class(void) {
     ClassBindingStorage state{};
     kinoko_sqplus_object_copy_construct(&root, kinoko_sqplus_root_object());
     construct_input_class(state);
-    auto* vm = state.vm;
-    for (const auto& method : methods) {
-        ObjectView(&state.klass).push(vm);
-        sq_pushstring(vm, method.name, -1);
-        std::memcpy(sq_newuserdata(vm, sizeof method.target), &method.target, sizeof method.target);
-        sq_newclosure(vm, method.wrapper, 1);
-        sq_newslot(vm, -3, SQFalse);
-        sq_pop(vm, 1);
+    {
+        StackTop stack(state.vm);
+        ObjectView(&state.klass).push(state.vm);
+        for (const auto& method : methods)
+            bind_method(state.vm, method.name, method.target, method.wrapper);
     }
     auto* descriptor = kinoko_input_binding_type();
     for (const auto& field : fields) {
         auto bind = field.boolean ? kinoko_sqplus_bind_boolean : kinoko_sqplus_bind_integer;
-        bind(reinterpret_cast<int32_t*>(&state.klass), descriptor, field.offset, const_cast<char*>(field.name), 0);
+        bind(&state.klass, descriptor, field.offset, field.name, 0);
     }
     for (int i=0;i<kinoko::input::Count+4;++i) {
         const char* axes[]={"moveX","moveY","menuX","menuY"};
         const char* name=i<kinoko::input::Count?kinoko::input::names[i]:axes[i-kinoko::input::Count];
         const auto offset=offsetof(KinokoInputManager,actions)+offsetof(KinokoActionState,published)+i*sizeof(int32_t);
-        kinoko_sqplus_bind_integer(reinterpret_cast<int32_t*>(&state.klass),descriptor,
-            static_cast<int32_t>(offset),const_cast<char*>(name),0);
+        kinoko_sqplus_bind_integer(&state.klass, descriptor, offset, name, 0);
     }
     kinoko_sqplus_object_assign(const_cast<void*>(kinoko_input_script_symbols()->input_class),
         kinoko_sqplus_object_get_value(&root, &temporary, "Input"));

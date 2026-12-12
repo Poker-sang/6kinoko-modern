@@ -9,8 +9,6 @@
 namespace {
 using namespace kinoko::script;
 using namespace kinoko::script::binding;
-inline SQVM*& primary_vm_slot = kinoko_act_vm;
-inline auto show_call_stack_entry = kinoko_native_no_arguments_entry;
 template<class Function> void* entry(Function function) {
     return reinterpret_cast<void*>(function);
 }
@@ -71,19 +69,16 @@ extern "C" void kinoko_register_global_methods(void* root_table) {
     void* target = entry(reinterpret_cast<int32_t (__cdecl *)(void)>(
         &kinoko_script_show_call_stack));
     kinoko_sqrat_bind_object_function(root_table, "ShowCallStack", &target, sizeof(target),
-        entry(show_call_stack_entry), 0);
+        entry(kinoko_native_no_arguments_entry), 0);
     target = entry(&kinoko_script_compile_file_argument);
     kinoko_sqrat_bind_object_function(root_table, "CompileFile", &target, sizeof(target),
         entry(kinoko_compile_file_native), 0);
-    for (const auto& method : methods) {
-        auto* vm = current_vm();
-        sq_pushroottable(vm);
-        sq_pushstring(vm, method.name, -1);
-        std::memcpy(sq_newuserdata(vm, sizeof method.target), &method.target, sizeof method.target);
-        sq_newclosure(vm, method.wrapper, 1);
-        sq_newslot(vm, -3, SQFalse);
-        sq_pop(vm, 1);
-    }
+    auto* vm = current_vm();
+    if (!vm) return;
+    StackTop stack(vm);
+    sq_pushroottable(vm);
+    for (const auto& method : methods)
+        bind_method(vm, method.name, method.target, method.wrapper);
 }
 
 namespace {
@@ -116,8 +111,7 @@ void bind_root_mask(int32_t *storage, const char *name,
 int32_t kinoko_register_root_bindings() {
     kinoko_trace("473010:enter");
     kinoko_script_initialize_root();
-    primary_vm_slot = current_vm();
-    auto* vm_address = primary_vm_slot;
+    kinoko_act_vm = current_vm();
     RootTableStorage root{};
     root.vtable = kinoko_sqrat_object_vtable();
     root.vm = current_vm();
