@@ -22,8 +22,11 @@ public:
         try {
             // Ordinary game paths retain the process ANSI encoding on Windows;
             // SDL paths, including --save-dir paths, always use UTF-8.
-            target_ = utf8 ? path : std::filesystem::path(path).u8string();
-            const auto directory = std::filesystem::u8path(target_).parent_path();
+            // Commit and cleanup must still refer to the opening directory after a cwd change.
+            const auto target = std::filesystem::absolute(
+                utf8 ? std::filesystem::u8path(path) : std::filesystem::path(path));
+            target_ = target.u8string();
+            const auto directory = target.parent_path();
             const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
             static std::atomic<uint64_t> sequence{0};
             for (unsigned attempt = 0; attempt < 64; ++attempt) {

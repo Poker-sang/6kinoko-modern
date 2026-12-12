@@ -148,6 +148,23 @@ void check_atomic_writes(Files& files) {
         require(!writer.commit(),"file cannot replace a nonempty directory");
     }
     require(read_bytes(marker)==original,"replacement failure preserves destination");
+    namespace fs = std::filesystem;
+    const auto cwd = fs::current_path();
+    const auto opened = fs::path(path).parent_path();
+    const auto moved = opened / "moved";
+    fs::create_directory(moved);
+    write_bytes((moved / "relative.dat").string(), original);
+    {
+        fs::current_path(opened);
+        kinoko::io::AtomicFile relative("relative.dat"), abandoned("abandoned.dat", true);
+        fs::current_path(moved);
+        require(relative && abandoned, "open two relative saves before changing directory");
+        require(relative.write(replacement.data(), static_cast<uint32_t>(replacement.size())) && relative.commit(),
+            "commit relative save after working directory changes");
+    }
+    fs::current_path(cwd);
+    require(read_bytes((opened / "relative.dat").string()) == replacement, "replace in the original directory");
+    require(read_bytes((moved / "relative.dat").string()) == original, "preserve file in new working directory");
     for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(path).parent_path()))
         require(entry.path().filename().string().rfind(".kinoko-save-",0)!=0,
             "staged files close and retire on every path");
