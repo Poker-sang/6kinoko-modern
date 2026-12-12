@@ -162,40 +162,56 @@ void setters(HSQUIRRELVM vm) {
     require(!kinoko_sqrat_set_native_closure(vm, root.data(), "bad", captured, nullptr, 1), "reject missing capture");
     top(vm, base, "all setter success and failure stacks restored");
 }
+int class_publications;
+SQInteger observe_class(HSQUIRRELVM vm) {
+    if (sq_gettype(vm, 3) != OT_CLASS) return sq_throwerror(vm, "expected class");
+    sq_pushstring(vm, "Plain", -1);
+    if (SQ_FAILED(sq_get(vm, 3)) || sq_gettype(vm, -1) != OT_NATIVECLOSURE)
+        return sq_throwerror(vm, "class method missing on publication");
+    sq_pop(vm, 1);
+    ++class_publications;
+    sq_push(vm, 2);
+    sq_push(vm, 3);
+    return SQ_SUCCEEDED(sq_rawset(vm, 1)) ? 0 : sq_throwerror(vm, "cannot store class");
+}
 void class_registration(HSQUIRRELVM vm) {
-    using kinoko::act::RootClass;
+    using kinoko::act::publish_root_class;
     Top restore(vm);
-    Pair table(vm), found(vm);
+    Pair table(vm), found(vm), output(vm);
     sq_newtable(vm);
+    sq_newtable(vm);
+    sq_pushstring(vm, "_newslot", -1);
+    sq_newclosure(vm, observe_class, 0);
+    require(SQ_SUCCEEDED(sq_newslot(vm, -3, SQFalse)), "install publication observer");
+    require(SQ_SUCCEEDED(sq_setdelegate(vm, -2)), "observe new classes");
     table.capture();
     auto root = borrowed(table);
     sq_pushinteger(vm, 47);
     const auto base = sq_gettop(vm);
+    class_publications = 0;
     HSQOBJECT retained{};
-    {
-        const RootClass unfinished(vm, &root, "Example");
-        require(unfinished.valid() && !unfinished.existing(), "start publishing a class");
-        retained = kinoko::script::pair::read(unfinished.data());
+    const auto fail = [&](const int32_t* klass) {
+        retained = kinoko::script::pair::read(klass);
         sq_addref(vm, &retained);
-        require(!kinoko_sqrat_set_native_closure(vm, unfinished.data(), "Broken", nullptr, nullptr, 0),
-                "reject a failed method before publication");
-    }
+        return kinoko_sqrat_set_native_closure(vm, klass, "Broken", nullptr, nullptr, 0);
+    };
+    require(!publish_root_class(vm, &root, "Example", output.data(), fail) && sq_isnull(output.get()),
+        "failed method leaves no output class");
     top(vm, base, "unpublished class leaves prior stack entries intact");
     require(sq_release(vm, &retained) == SQTrue, "failed registration dropped its external reference");
-    require(!kinoko_sqrat_get(&root, "Example", found.data()), "failed class is absent from receiver");
-    {
-        const RootClass created(vm, &root, "Example");
-        require(created.valid() && !created.existing(), "failed registration can be retried");
-        require(kinoko_sqrat_set_native_closure(vm, created.data(), "Plain", plain, nullptr, 0) && created.publish(),
-                "commit a complete class");
-    }
-    require(kinoko_sqrat_get(&root, "Example", found.data()), "new class remains rooted");
-    {
-        const RootClass existing(vm, &root, "Example");
-        require(existing.existing() && existing.publish(), "reuse a published class");
-        const auto klass = kinoko::script::pair::read(existing.data());
-        require(klass._unVal.pClass == found.get()._unVal.pClass, "retry preserves class identity");
-    }
+    require(!class_publications && !kinoko_sqrat_get(&root, "Example", found.data()),
+        "failed class is absent from receiver");
+
+    const auto define = [vm](const int32_t* klass) {
+        return kinoko_sqrat_set_native_closure(vm, klass, "Plain", plain, nullptr, 0);
+    };
+    require(publish_root_class(vm, &root, "Example", output.data(), define) && class_publications == 1,
+        "retry publishes only after all methods are visible");
+    require(kinoko_sqrat_get(&root, "Example", found.data()) &&
+        output.get()._unVal.pClass == found.get()._unVal.pClass, "new class remains rooted");
+    kinoko_sqrat_release_pair(vm, output.data());
+    require(publish_root_class(vm, &root, "Example", output.data(), fail) && class_publications == 1 &&
+        output.get()._unVal.pClass == found.get()._unVal.pClass, "reuse the class without installing methods again");
     top(vm, base, "new and reused classes balance the stack");
     require(get_integer(vm) == 47, "class registration preserves caller values");
 }

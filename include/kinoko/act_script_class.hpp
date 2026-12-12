@@ -52,4 +52,17 @@ private:
     ScriptValueStorage value_{static_cast<int32_t>(OT_NULL)};
     bool existing_ = false;
 };
+
+// Output pairs start empty. The caller takes one external reference only
+// after every member is installed and the root slot has accepted the class.
+template<class Define>
+bool publish_root_class(SQVM* vm, void* root, const char* name, int32_t* output, Define define) {
+    if (!output) return false;
+    script::pair::reset(output);
+    const RootClass klass(vm, root, name);
+    if (!klass.valid() || (!klass.existing() && !define(klass.data())) || !klass.publish())
+        return false;
+    kinoko_sqrat_assign_pair(vm, output, klass.data());
+    return true;
+}
 }

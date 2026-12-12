@@ -29,10 +29,11 @@ struct Placement {
 struct ChipDefinition {
     uint32_t chip_id, texture_id;
     int16_t source_left, source_top, width, height;
-    uint32_t flags;
-    std::array<uint8_t, 14> unknown20;
-    int16_t shape;
-    std::array<uint8_t, 12> unknown36;
+    uint32_t flags, flags_high;
+    std::array<uint8_t, 8> unknown24;
+    uint8_t visible, unknown33;
+    int16_t shape, bound_left, bound_top, bound_width, bound_height;
+    std::array<uint8_t, 4> unknown44;
 };
 // native_buffer owns the flat storage; begin/end borrow from it. The third
 // word is the reconstructed owner, NOT the original vector capacity pointer.
@@ -120,7 +121,10 @@ static_assert(sizeof(Placement) == 32 && offsetof(Placement, alpha) == 28);
 static_assert(offsetof(Placement, fractional_left) == 12 && offsetof(Placement, visible) == 24);
 static_assert(sizeof(ChipDefinition) == 48 && offsetof(ChipDefinition, width) == 12);
 static_assert(offsetof(ChipDefinition, height) == 14 && offsetof(ChipDefinition, flags) == 16);
-static_assert(offsetof(ChipDefinition, shape) == 34);
+static_assert(offsetof(ChipDefinition, flags_high) == 20 && offsetof(ChipDefinition, visible) == 32);
+static_assert(offsetof(ChipDefinition, shape) == 34 && offsetof(ChipDefinition, bound_left) == 36);
+static_assert(offsetof(ChipDefinition, bound_top) == 38 && offsetof(ChipDefinition, bound_width) == 40);
+static_assert(offsetof(ChipDefinition, bound_height) == 42);
 #if INTPTR_MAX == INT32_MAX
 static_assert(offsetof(LayoutRecord, max_chip_width) == 240);
 static_assert(offsetof(LayoutRecord, placements) == 264);
