@@ -1,6 +1,7 @@
 #include "kinoko/runtime_util.hpp"
 #include "kinoko/owned_script_object.h"
 #include "kinoko/script_callbacks.h"
+#include "kinoko/script_diagnostics.hpp"
 #include "kinoko/actor_records.hpp"
 #include "kinoko/squirrel_host_object.hpp"
 #include "kinoko/squirrel_host_compat.h"
@@ -9,17 +10,17 @@
 
 extern "C" {
 extern SQVM *kinoko_primary_vm;
-extern int32_t kinoko_actor_user_key_storage[sizeof(KinokoOwnedObjectWords)/sizeof(int32_t)], kinoko_actor_step_key_storage[sizeof(KinokoOwnedObjectWords)/sizeof(int32_t)], kinoko_actor_class_storage[sizeof(KinokoOwnedObjectWords)/sizeof(int32_t)];
-void kinoko_trace(const char *);
+extern int32_t kinoko_actor_user_key_storage[];
+extern int32_t kinoko_actor_step_key_storage[];
+extern int32_t kinoko_actor_class_storage[];
 void kinoko_trace_i32(const char *, int32_t);
 }
 namespace {
-inline auto class_update_method = kinoko_actor_class_storage;
-inline auto class_update_name = kinoko_actor_step_key_storage;
-inline auto class_collision_name = kinoko_actor_user_key_storage;
 using namespace kinoko::script;
-inline SQVM *current_vm() { return kinoko_primary_vm; }
-inline int32_t diagnostic_address(const void *p) { return static_cast<int32_t>(reinterpret_cast<uintptr_t>(p)); }
+// These legacy entry points return the low word of the payload pointer, not a VM status.
+int32_t legacy_result(const void* payload) {
+    return static_cast<int32_t>(reinterpret_cast<uintptr_t>(payload));
+}
 using CallbackView = kinoko::native::RecordView<KinokoScriptCallback>;
 using namespace kinoko::actor;
 static_assert(sizeof(KinokoScriptCallback)==sizeof(void*)+2*sizeof(KinokoOwnedObjectWords));
@@ -43,35 +44,40 @@ public:
     explicit LocalObject(KinokoOwnedObjectWords value) : value_(value) {}
     LocalObject(const LocalObject&) = delete;
     LocalObject& operator=(const LocalObject&) = delete;
-    ~LocalObject() { if (!released_) release(); }
+    ~LocalObject() { if (!released_) kinoko_sqplus_object_destroy(&value_); }
     const void *data() const { return &value_; }
-    void copy_from(const void *source) { (int32_t*)(intptr_t)(kinoko_sqplus_object_copy_construct((void *)(intptr_t)(reinterpret_cast<int32_t *>(&value_)), (const void *)(source))); }
-    int32_t release() { released_=true; return (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(&value_))); }
+    void copy_from(const void* source) { kinoko_sqplus_object_copy_construct(&value_, source); }
+    int32_t release() {
+        released_ = true;
+        return legacy_result(kinoko_sqplus_object_destroy(&value_));
+    }
 };
 void assign(KinokoScriptCallback *destination,SQVM *vm,const void *environment,const void *closure) {
     const CallbackView view(destination);
     view.set(&KinokoScriptCallback::vm,vm);
-    kinoko_sqplus_object_assign((void *)(view.bytes(&KinokoScriptCallback::environment)), (const void *)(environment));
-    kinoko_sqplus_object_assign((void *)(view.bytes(&KinokoScriptCallback::closure)), (const void *)(closure));
+    kinoko_sqplus_object_assign(view.bytes(&KinokoScriptCallback::environment), environment);
+    kinoko_sqplus_object_assign(view.bytes(&KinokoScriptCallback::closure), closure);
 }
 void bind(KinokoScriptCallback *destination,const void *environment,const void *closure) {
     LocalObject saved_environment(environment), saved_function(closure);
-    assign(destination,current_vm(),saved_environment.data(),saved_function.data());
+    assign(destination, kinoko_primary_vm, saved_environment.data(), saved_function.data());
 }
 }
 extern "C" KinokoScriptCallback *kinoko_script_callback_construct(KinokoScriptCallback *callback,const char *name) {
     if (!callback) return nullptr;
     const CallbackView view(callback);
-    view.set(&KinokoScriptCallback::vm,current_vm());
-    kinoko_sqplus_object_initialize((void *)(view.bytes(&KinokoScriptCallback::environment)));
-    kinoko_sqplus_object_initialize((void *)(view.bytes(&KinokoScriptCallback::closure)));
-    kinoko_sqplus_object_assign((void *)(view.bytes(&KinokoScriptCallback::environment)), kinoko_sqplus_root_object());
+    view.set(&KinokoScriptCallback::vm, kinoko_primary_vm);
+    auto* environment = view.bytes(&KinokoScriptCallback::environment);
+    auto* closure = view.bytes(&KinokoScriptCallback::closure);
+    kinoko_sqplus_object_initialize(environment);
+    kinoko_sqplus_object_initialize(closure);
+    kinoko_sqplus_object_assign(environment, kinoko_sqplus_root_object());
     // Keep the established null-name compatibility path (zero words), including
     // its external-reference cleanup. Named lookup uses the original root.
     KinokoOwnedObjectWords temporary{};
-    if (name) (int32_t*)(intptr_t)(kinoko_sqplus_object_get_value((void *)(view.bytes(&KinokoScriptCallback::environment)), (void *)(&temporary), name));
-    kinoko_sqplus_object_assign((void *)(view.bytes(&KinokoScriptCallback::closure)), (const void *)(&temporary));
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(&temporary)));
+    if (name) kinoko_sqplus_object_get_value(environment, &temporary, name);
+    kinoko_sqplus_object_assign(closure, &temporary);
+    kinoko_sqplus_object_destroy(&temporary);
     return callback;
 }
 extern "C" void kinoko_script_callback_clear(KinokoScriptCallback *callback) {
@@ -82,8 +88,8 @@ extern "C" void kinoko_script_callback_clear(KinokoScriptCallback *callback) {
 }
 extern "C" int32_t kinoko_destroy_script_callback(KinokoScriptCallback *callback) {
     const CallbackView view(callback);
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(view.bytes(&KinokoScriptCallback::closure))));
-    return (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(view.bytes(&KinokoScriptCallback::environment))));
+    kinoko_sqplus_object_destroy(view.bytes(&KinokoScriptCallback::closure));
+    return legacy_result(kinoko_sqplus_object_destroy(view.bytes(&KinokoScriptCallback::environment)));
 }
 extern "C" int32_t kinoko_actor_step_callback(KinokoActor *actor) {
     auto *callback=update(actor);
@@ -98,13 +104,13 @@ extern "C" int32_t kinoko_actor_clear_script(KinokoActor *actor) {
         kinoko_script_callback_clear(update(actor));
         kinoko_script_callback_clear(collision(actor));
         KinokoOwnedObjectWords empty{};
-        kinoko_sqplus_object_initialize((void *)(&empty));
+        kinoko_sqplus_object_initialize(&empty);
         // 45FC7A/94 target the CLASS defaults, not the outgoing instance.
-        kinoko_sqplus_object_raw_set_object((void *)(class_update_method), (const void *)(class_update_name), (const void *)(&empty));
-        kinoko_sqplus_object_raw_set_object((void *)(class_update_method), (const void *)(class_collision_name), (const void *)(&empty));
-        (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(&empty)));
+        kinoko_sqplus_object_raw_set_object(kinoko_actor_class_storage, kinoko_actor_step_key_storage, &empty);
+        kinoko_sqplus_object_raw_set_object(kinoko_actor_class_storage, kinoko_actor_user_key_storage, &empty);
+        kinoko_sqplus_object_destroy(&empty);
     }
-    return (int32_t)(intptr_t)(kinoko_sqplus_object_reset((void *)(instance)));
+    return legacy_result(kinoko_sqplus_object_reset(instance));
 }
 extern "C" int32_t __fastcall kinoko_actor_set_update_callback(KinokoActor *actor,void *,KinokoOwnedObjectWords object) {
     LocalObject incoming(object);
@@ -118,15 +124,15 @@ extern "C" int32_t __fastcall kinoko_actor_set_collision_callback(KinokoActor *a
         if (object.type==OT_CLOSURE) {
             environment.copy_from(ActorView(actor).bytes(&ActorRecord::script_object));
             function.copy_from(incoming.data());
-            assign(collision(actor),current_vm(),environment.data(),function.data());
+            assign(collision(actor), kinoko_primary_vm, environment.data(), function.data());
         } else kinoko_script_callback_clear(collision(actor));
         // Preserve cleanup of both empty compatibility temporaries too.
     }
     return incoming.release();
 }
 extern "C" int32_t __fastcall kinoko_camera_set_update_callback(KinokoCamera *camera,void *,KinokoOwnedObjectWords object) {
-    if (!camera) return 0;
     LocalObject incoming(object);
+    if (!camera) return 0;
     kinoko_trace("4663c0:begin");
     kinoko_trace_i32("4663c0:this",diagnostic_address(camera));
     kinoko_trace_i32("4663c0:argument-type",diagnostic_address(object.vtable));
@@ -146,6 +152,6 @@ extern "C" int32_t __fastcall kinoko_camera_update(KinokoCamera *camera,void *) 
 
 extern "C" void kinoko_actor_clear_failed_collision_callback(KinokoActor *actor) {
     KinokoOwnedObjectWords empty{};
-    kinoko_sqplus_object_initialize((void *)(&empty));
+    kinoko_sqplus_object_initialize(&empty);
     kinoko_actor_set_collision_callback(actor, nullptr, empty);
 }

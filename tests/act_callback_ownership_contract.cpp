@@ -1,6 +1,9 @@
 #include "kinoko/act_layer_storage.hpp"
+#include "kinoko/script_callbacks.h"
 #include "kinoko/sqrat_object_bridge.h"
 #include "kinoko/squirrel_game_objects.h"
+#include "kinoko/squirrel_host_compat.h"
+#include "kinoko/squirrel_host_object.hpp"
 #include "kinoko/squirrel_source_runtime.h"
 #include <squirrel.h>
 #include <array>
@@ -12,6 +15,8 @@
 #include <stdexcept>
 
 extern "C" {
+SQVM* kinoko_primary_vm = nullptr;
+const void* kinoko_squirrel_object_vtable() { static const int identity = 0; return &identity; }
 char kinoko_sqrat_trace_enabled = 0;
 const void* kinoko_sqrat_object_vtable() { static const int identity = 0; return &identity; }
 const void* kinoko_sqrat_root_vtable() { static const int identity = 0; return &identity; }
@@ -74,6 +79,15 @@ void callback_ownership(HSQUIRRELVM vm) {
         sq_addref(vm,&value); sq_pop(vm,1);
         return last==SQFalse;
     };
+    // The by-value SqPlus argument is consumed even when the receiver is absent.
+    kinoko_primary_vm = vm;
+    KinokoOwnedObjectWords argument{};
+    kinoko_sqplus_object_construct_value(&argument, function._type, kinoko::script::data_bits(function));
+    require(has_extra_handle(function), "camera argument owns a closure reference");
+    kinoko_camera_set_update_callback(nullptr, nullptr, argument);
+    require(!has_extra_handle(function), "missing camera releases the incoming closure");
+    kinoko_primary_vm = nullptr;
+
     using Callback=kinoko::act::ActCallbackRecord;
     kinoko::act::LayerObjectRecord object{};
     object.methods=kinoko_sqrat_object_vtable(); object.vm=vm;
