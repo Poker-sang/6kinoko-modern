@@ -1,4 +1,5 @@
 #include "kinoko/squirrel_binding_detail.hpp"
+#include "kinoko/squirrel_local_object.hpp"
 #include "kinoko/script_registration.h"
 #include "kinoko/sqrat_object_bridge.h"
 #include "kinoko/squirrel_legacy_api.h"
@@ -98,20 +99,18 @@ static_assert(sizeof(RootTableStorage) == 5*sizeof(void*));
 static_assert(offsetof(RootTableStorage, value) == 2*sizeof(void*));
 static_assert(offsetof(RootTableStorage, owns_value) == 4*sizeof(void*));
 
-void bind_root_mask(ObjectStorage &object, int32_t *storage, const char *name,
+void bind_root_mask(int32_t *storage, const char *name,
                     const char *result_label, const char *storage_label,
                     const char *type_label, const char *data_label,
                     const char *present_label) {
-    kinoko_sqplus_object_copy_construct(&object, kinoko_sqplus_root_object());
-    const auto result = kinoko_script_bind_root_value(reinterpret_cast<int32_t *>(&object),
-        storage, const_cast<char *>(name), 0);
-    const auto value = ObjectView(&object).value();
+    LocalObject object(kinoko_sqplus_root_object());
+    const auto result = kinoko_script_bind_root_value(object.data(), storage, name, 0);
+    const auto value = ObjectView(object.data()).value();
     kinoko_trace_i32(result_label, result);
     kinoko_trace_i32(storage_label, *storage);
     kinoko_trace_i32(type_label, value._type);
     kinoko_trace_i32(data_label, data_bits(value));
-    kinoko_trace_i32(present_label, kinoko_sqplus_object_exists(&object, name));
-    kinoko_sqplus_object_destroy(&object);
+    kinoko_trace_i32(present_label, kinoko_sqplus_object_exists(object.data(), name));
 }
 
 int32_t kinoko_register_root_bindings() {
@@ -131,20 +130,17 @@ int32_t kinoko_register_root_bindings() {
     sq_pop(current_vm(), 1);
     kinoko_register_global_methods(&root);
 
-    ObjectStorage object{};
-    bind_root_mask(object, &kinoko_game_masks.update, "updateMask",
+    bind_root_mask(&kinoko_game_masks.update, "updateMask",
         "473010:update-bind-result", "473010:update-storage",
         "473010:update-object-type", "473010:update-object-data",
         "473010:update-present");
-    bind_root_mask(object, &kinoko_game_masks.render, "renderMask",
+    bind_root_mask(&kinoko_game_masks.render, "renderMask",
         "473010:render-bind-result", "473010:render-storage",
         "473010:render-object-type", "473010:render-object-data",
         "473010:render-present");
     for (const auto &constant : constants) {
-        kinoko_sqplus_object_copy_construct(&object, kinoko_sqplus_root_object());
-        kinoko_script_bind_root_integer(reinterpret_cast<int32_t *>(&object),
-                        constant.value, const_cast<char *>(constant.name));
-        kinoko_sqplus_object_destroy(&object);
+        LocalObject object(kinoko_sqplus_root_object());
+        kinoko_script_bind_root_integer(object.data(), constant.value, constant.name);
     }
     kinoko_actor_register_script_class();
     kinoko_register_input_class();

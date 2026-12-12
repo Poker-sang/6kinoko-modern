@@ -618,14 +618,6 @@ int32_t kinoko_host_milliseconds(void);
 
 int32_t kinoko_host_close_window(void);
 
-int32_t kinoko_script_bind_root_value(int32_t * a1, int32_t * a2, char * a3, int32_t a4);
-
-int32_t kinoko_script_bind_root_integer(int32_t * a1, int32_t a2, char * a3);
-
-
-
-
-
 int32_t kinoko_host_create_native_instance(struct SQVM* a1, const char* a2, void* a3, SQRELEASEHOOK a4);
 
 int32_t kinoko_host_destroy_global_callback(void);
@@ -822,9 +814,9 @@ extern struct SpriteMethods kinoko_sprite_methods_storage;
 
 intptr_t kinoko_compile_file_native(struct SQVM* vm);
 
-int32_t kinoko_script_bind_root_value(int32_t *object, int32_t *value, char *name, int32_t flags);
+int32_t kinoko_script_bind_root_value(KinokoOwnedObjectWords* object, int32_t* value, const char* name, int32_t flags);
 
-int32_t kinoko_script_bind_root_integer(int32_t *object, int32_t value, char *name);
+int32_t kinoko_script_bind_root_integer(KinokoOwnedObjectWords* object, int32_t value, const char* name);
 
 KINOKO_NOINLINE struct SQVM* kinoko_stack_vm(void);
 

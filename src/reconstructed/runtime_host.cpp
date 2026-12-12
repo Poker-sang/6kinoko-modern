@@ -19,7 +19,6 @@
 #include "kinoko/legacy_string.hpp"
 #include "kinoko/squirrel_host_object.hpp"
 #include "kinoko/squirrel_local_object.hpp"
-#include "kinoko/squirrel_variable_record.hpp"
 
 namespace {
 // Retain the established host extents; record sizes are verified prefixes,
@@ -337,24 +336,22 @@ intptr_t kinoko_compile_file_native(struct SQVM* vm) {
     return 1;
 }
 
-static int32_t kinoko_bind_root_integer(int32_t *object, intptr_t value,
-                                        const char *name, int32_t flags) {
-    void *slot = kinoko_sqplus_create_variable(object, name);
-    kinoko::script::binding::Variable metadata;
-    int32_t *type = kinoko_native_binding_type(0);
+static int32_t kinoko_bind_root_integer(KinokoOwnedObjectWords* object, intptr_t value,
+                                        const char* name, int32_t flags) {
+    auto* slot = kinoko_sqplus_create_variable(object, name);
+    if (!slot) return 0;
+    auto* type = kinoko_native_binding_type(0);
     kinoko_trace_i32("root-integer:g582-before", *type);
-    kinoko_sqplus_initialize_variable(&metadata, value, 0, 0, type, 4, flags);
+    kinoko_sqplus_initialize_variable(slot, value, 0, nullptr, type, sizeof(int32_t), flags);
     kinoko_trace_i32("root-integer:g582-after", *type);
-    
-    memcpy(slot, &metadata, sizeof(metadata));
     return kinoko_install_root_integer_delegate(object);
 }
 
-int32_t kinoko_script_bind_root_value(int32_t *object, int32_t *value, char *name, int32_t flags) {
+int32_t kinoko_script_bind_root_value(KinokoOwnedObjectWords* object, int32_t* value, const char* name, int32_t flags) {
     return kinoko_bind_root_integer(object, reinterpret_cast<intptr_t>(value), name, flags);
 }
 
-int32_t kinoko_script_bind_root_integer(int32_t *object, int32_t value, char *name) {
+int32_t kinoko_script_bind_root_integer(KinokoOwnedObjectWords* object, int32_t value, const char* name) {
     return kinoko_bind_root_integer(object, value, name, 2);
 }
 
