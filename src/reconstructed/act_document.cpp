@@ -634,16 +634,15 @@ int32_t kinoko_act_load(KinokoActDocument* this_ptr, KinokoArchiveReader* reader
             kinoko_trace_i32("act:unsupported-layer", (int32_t)type);
             return 0;
         }
-        std::unique_ptr<KinokoActLayer, kinoko::act::OwnedDeleter<KinokoActLayer>> pending(
-            reinterpret_cast<KinokoActLayer*>(kinoko_act_make_layer()));
+        std::unique_ptr<KinokoActLayer, kinoko::act::OwnedDeleter<KinokoActLayer>> pending(kinoko_act_make_layer());
         auto *layer = pending.get();
-        if (!layer || !kinoko_act_load_layer((KinokoActLayer*)(layer), reader_ptr, version)) {
+        if (!layer || !kinoko_act_load_layer(layer, reader_ptr, version)) {
             kinoko_trace("act:layer-load-failed");
             return 0;
         }
         // 4295D0 appends; replacing the backing span loses previously owned
         // objects on a second load and exposes reserved slots after failure.
-        kinoko_act_array_append((void*)(uintptr_t)(layer_slot), (void*)(layer));
+        kinoko_act_array_append(layer_slot, layer);
         pending.release(); // document owns it even if association insertion throws
         associations.add_layer(layer);
         if (index < 8) {
@@ -669,10 +668,10 @@ int32_t kinoko_act_load(KinokoActDocument* this_ptr, KinokoArchiveReader* reader
             return 0;
         }
         std::unique_ptr<KinokoActResource, kinoko::act::OwnedDeleter<KinokoActResource>> pending(
-            reinterpret_cast<KinokoActResource*>(kinoko_act_make_resource(reader_ptr, type)));
+            kinoko_act_make_resource(reader_ptr, type));
         auto *resource = pending.get();
         if (!resource) return 0;
-        kinoko_act_array_append((void*)(uintptr_t)(resource_slot), (void*)(resource));
+        kinoko_act_array_append(resource_slot, resource);
         pending.release();
         associations.add_resource(resource);
         if (index < 8) {

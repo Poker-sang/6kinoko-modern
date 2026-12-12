@@ -29,7 +29,7 @@ extern "C" int32_t kinoko_act_array_prepare(void* slot, uint32_t count) {
         return 1;
     } catch (...) { return 0; }
 }
-extern "C" void kinoko_act_array_clone(void* destination, const void* source) {
+extern "C" void kinoko_act_array_clone(void* destination, const void* source) noexcept(false) {
     const auto record = View(const_cast<void*>(source)).load();
     const auto begin = reinterpret_cast<uintptr_t>(record.begin);
     const auto end = reinterpret_cast<uintptr_t>(record.end);
@@ -39,7 +39,7 @@ extern "C" void kinoko_act_array_clone(void* destination, const void* source) {
     if (end != begin) values->assign(record.begin, record.end);
     kinoko::replace_act_array(destination, std::move(values));
 }
-extern "C" void kinoko_act_array_append(void* slot, void* value) {
+extern "C" void kinoko_act_array_append(void* slot, void* value) noexcept(false) {
     auto* values = View(slot).get(&ArrayRecord::owner);
     if (!values) {
         auto owner = std::make_unique<ActArray>(); owner->push_back(value);

@@ -2,16 +2,17 @@
 #include "kinoko/act_document_association.hpp"
 #include "kinoko/act_layer_access.h"
 #include "kinoko/act_array.h"
-#include "kinoko/legacy_memory.hpp"
+#include "kinoko/act_layer_storage.hpp"
+#include "kinoko/memory_access.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 using namespace kinoko::act;
-using kinoko::legacy::load;
-using kinoko::legacy::address;
+using kinoko::memory::load;
 using LayerView = kinoko::native::RecordView<LayerAssociationRecord>;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "association line %d: %s\n", __LINE__, #x); std::abort(); } } while (0)
 static std::vector<KinokoActLayer *> calls;
@@ -35,13 +36,13 @@ int32_t __fastcall set_resource(KinokoActLayer *self, void *, KinokoActResource 
 struct Layer {
     // The tail stands for the keys/layouts: association must never touch it.
     LayerAssociationRecord prefix{};
-    std::array<unsigned char, 348 - sizeof(LayerAssociationRecord)> tail;
+    std::array<unsigned char, sizeof(LayerStorageRecord) - sizeof(LayerAssociationRecord)> tail;
     Layer(int32_t id, int32_t parent, const void *table) {
         prefix.vtable = table; prefix.layer_id = id; prefix.parent_id = parent;
         prefix.resource_id = 70; tail.fill(0xa5);
     }
     KinokoActLayer *get() { return reinterpret_cast<KinokoActLayer *>(this); }
-    ~Layer() { kinoko_act_array_destroy((void*)(uintptr_t)(address(&prefix.children))); }
+    ~Layer() { kinoko_act_array_destroy(&prefix.children); }
 };
 int main() {
     std::array<void *, 7> table{};
@@ -64,6 +65,15 @@ int main() {
     CHECK(first.prefix.children.storage->size() == 2);
     CHECK((*first.prefix.children.storage)[0] == child.get());
     CHECK((*first.prefix.children.storage)[1] == second_child.get());
+    const auto prior = first.prefix.children;
+    auto invalid = prior;
+    invalid.begin = nullptr;
+    try {
+        kinoko_act_array_clone(&first.prefix.children, &invalid);
+        CHECK(false);
+    } catch (const std::length_error&) {}
+    CHECK(first.prefix.children.begin == prior.begin && first.prefix.children.end == prior.end);
+    CHECK(first.prefix.children.storage == prior.storage && (*prior.storage)[0] == child.get());
     // First duplicate wins, signed negative IDs also participate in resources.
     ResourceIdentityRecord resource{nullptr, 70}, duplicate_resource{nullptr, 70}, negative{nullptr, -3};
     auto *r = reinterpret_cast<KinokoActResource *>(&resource);
@@ -94,8 +104,8 @@ int main() {
         clone_first(10, -1, table.data()), clone_duplicate(10, -1, table.data());
     clone_child.prefix.parent = source_parent.get();
     clone_first.prefix.parent = outside.get();
-    kinoko_act_array_append((void*)(uintptr_t)(address(&clone_child.prefix.children)), (void*)(uintptr_t)(address(source_child.get())));
-    kinoko_act_array_append((void*)(uintptr_t)(address(&clone_child.prefix.children)), (void*)(uintptr_t)(address(outside.get())));
+    kinoko_act_array_append(&clone_child.prefix.children, source_child.get());
+    kinoko_act_array_append(&clone_child.prefix.children, outside.get());
     clone_first.prefix.resource_id = 12345;
     clone_first.prefix.resource = reinterpret_cast<KinokoActResource *>(&duplicate_resource);
     KinokoActLayer *clone_slots[] = {clone_child.get(), clone_first.get(), clone_duplicate.get()};

@@ -44,7 +44,7 @@ KinokoActDocument *clone_document(KinokoActDocument *source) {
         if (!resource) continue;
         std::unique_ptr<KinokoActResource, DeleteResource> copy(ResourceMethods(resource).clone());
         if (!copy) throw std::bad_alloc();
-        kinoko_act_array_append((void*)(output.bytes(&DocumentRecord::resources)), (void*)(copy.get()));
+        kinoko_act_array_append(output.bytes(&DocumentRecord::resources), copy.get());
         associations.add_resource(copy.release());
     }
     // 427BF0..427D05: layers dispatch +0x14; their key clones bind layouts.
@@ -55,7 +55,7 @@ KinokoActDocument *clone_document(KinokoActDocument *source) {
         if (!layer) continue;
         std::unique_ptr<KinokoActLayer, DeleteLayer> copy(LayerMethods(layer).clone());
         if (!copy) throw std::bad_alloc();
-        kinoko_act_array_append((void*)(output.bytes(&DocumentRecord::layers)), (void*)(copy.get()));
+        kinoko_act_array_append(output.bytes(&DocumentRecord::layers), copy.get());
         associations.add_layer(copy.release());
     }
     associations.bind(result.get());
