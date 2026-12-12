@@ -825,7 +825,6 @@ foreach(contract IN ITEMS squirrel_native_calls squirrel_game_objects)
     add_test(NAME ${contract}_contract COMMAND kinoko_${contract}_contract)
     set_tests_properties(${contract}_contract PROPERTIES TIMEOUT 60)
 endforeach()
-target_link_libraries(kinoko_squirrel_game_objects_contract PRIVATE kinoko_legacy_abi)
 
 add_executable(kinoko_act_callback_ownership_contract tests/act_callback_ownership_contract.cpp
     src/reconstructed/act_layer_clone.cpp src/reconstructed/act_array.cpp src/reconstructed/act_list.cpp)
@@ -951,7 +950,7 @@ add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 kinoko_add_compatibility_contracts(
     script_callback_status string_atlas input_device act_key_clone act_association map_chip_cache collision_support
     pat_animation audio_runtime act_callback_ownership squirrel_source_vm squirrel_vm_bootstrap squirrel_native_calls
-    game_script game_lifecycle application sqrat_object
+    game_script game_lifecycle application sqrat_object squirrel_game_objects
     act_document_optimized act_resource_pass act_runtime_owner stage_owner map_manager map_activation map_loading
 )
 # This Windows-only fixture runs in PowerShell, without a corresponding binary.

@@ -1,4 +1,5 @@
 #include "kinoko/act_resource_records.hpp"
+#include "kinoko/act_layer_storage.hpp"
 #include "kinoko/script_callbacks.h"
 #include "kinoko/script_file.h"
 #include "kinoko/squirrel_game_objects.h"
@@ -9,15 +10,15 @@
 #include <vector>
 
 static_assert(!noexcept(kinoko_script_load_file(nullptr, nullptr)), "SqPlus file load may throw across C linkage");
-static_assert(!noexcept(kinoko_script_compile_file_argument((const char*)(uintptr_t)(0), (const void*)(uintptr_t)(0), (struct SQVM*)(uintptr_t)(0), 0, 0, 0)), "owning argument must unwind on file errors");
+static_assert(!noexcept(kinoko_script_compile_file_argument(nullptr, nullptr, nullptr, 0, 0, 0)), "owning argument must unwind on file errors");
 
 extern "C" {
 struct SQVM *kinoko_primary_vm = nullptr;
 char kinoko_sqrat_trace_enabled = 0;
-const void* kinoko_squirrel_object_vtable(void) { return reinterpret_cast<const void*>(0x12345678); }
-const void* kinoko_sqrat_object_vtable(void) { return reinterpret_cast<const void*>(0x12121212); }
-const void* kinoko_sqrat_root_vtable(void) { return reinterpret_cast<const void*>(0x34343434); }
-void* kinoko_native_void_type(void) { return reinterpret_cast<void*>(0x13572468); }
+const void* kinoko_squirrel_object_vtable(void) { static const int tag = 1; return &tag; }
+const void* kinoko_sqrat_object_vtable(void) { static const int tag = 2; return &tag; }
+const void* kinoko_sqrat_root_vtable(void) { static const int tag = 3; return &tag; }
+void* kinoko_native_void_type(void) { static int tag = 4; return &tag; }
 void kinoko_trace(const char*) {}
 void kinoko_trace_i32(const char*, int32_t) {}
 void kinoko_trace_squirrel_name(const char*, int32_t) {}
@@ -53,8 +54,8 @@ void constructors(HSQUIRRELVM vm) {
     Pair class_value(vm), parent(vm), bound(vm), unbound(vm), wrong(vm);
     evaluate(vm,"return Bound;",&class_value); root(vm,parent);
     const auto base=sq_gettop(vm); const auto before=releases;
-    require(kinoko_create_bound_instance((struct SQVM*)(uintptr_t)(address(vm)), parent.data(), "bound", class_value.data(), (void*)(uintptr_t)(address(&native)), bound.data())==1,"create/publish instance");
-    require(kinoko_create_unbound_instance((struct SQVM*)(uintptr_t)(address(vm)), class_value.data(), (void*)(uintptr_t)(address(&native)), unbound.data())==1,"create unbound instance");
+    require(kinoko_create_bound_instance(vm, parent.data(), "bound", class_value.data(), &native, bound.data())==1,"create/publish instance");
+    require(kinoko_create_unbound_instance(vm, class_value.data(), &native, unbound.data())==1,"create unbound instance");
     top(vm,base,"instance creation balances stack");
     evaluate(vm,"if (ctor_calls != 0) throw \"constructor executed\";\nif (typeof bound != \"instance\") throw \"published type\";\n");
     for (auto* object : {&bound,&unbound}) {
@@ -62,12 +63,13 @@ void constructors(HSQUIRRELVM vm) {
         require(SQ_SUCCEEDED(sq_getinstanceup(vm,-1,&value,nullptr)) && value==&native,"instance pointer");
         sq_setreleasehook(vm,-1,release_native); sq_pop(vm,1);
     }
-    const auto unchanged=std::array<int32_t,2>{17,29}; auto output=unchanged;
-    require(!kinoko_create_unbound_instance((struct SQVM*)(uintptr_t)(address(vm)), wrong.data(), (void*)(uintptr_t)(address(&native)), output.data()) && output==unchanged,"invalid class preserves outputs");
+    const kinoko::act::ScriptValueStorage unchanged{17, 29};
+    auto output = unchanged;
+    require(!kinoko_create_unbound_instance(vm, wrong.data(), &native, output.data()) && output==unchanged,"invalid class preserves outputs");
     // The supplied 2.2.2 sq_newslot returns SQ_OK for a non-table/class parent,
     // without publishing anything. Preserve the recovered helper's success and
     // its owned instance output instead of inventing a failure for this case.
-    require(kinoko_create_bound_instance((struct SQVM*)(uintptr_t)(address(vm)), wrong.data(), "unpublished", class_value.data(), (void*)(uintptr_t)(address(&native)), output.data())==1,
+    require(kinoko_create_bound_instance(vm, wrong.data(), "unpublished", class_value.data(), &native, output.data())==1,
         "non-table parent retains 2.2.2 newslot success convention");
     auto unpublished=load<HSQOBJECT>(output.data());
     require(unpublished._type==OT_INSTANCE && data_bits(unpublished)!=0,"unpublished instance output is owned");
@@ -84,10 +86,10 @@ void resource_roots(HSQUIRRELVM vm) {
     using R = kinoko::act::RuntimeRecord;
     std::array<unsigned char,sizeof(R)+2> storage; storage.fill(0xa7);
     auto* resource=storage.data()+1; // Deliberately unaligned legacy storage.
-    store(resource+offsetof(R,vm),address(vm)); store(resource+offsetof(R,environment),empty());
-    require(kinoko_bind_act_resource_root((void*)(uintptr_t)(address(resource)), (struct SQVM*)(uintptr_t)(address(vm)), table.data())==1,"bind resource root");
+    store(resource+offsetof(R,vm), vm); store(resource+offsetof(R,environment),empty());
+    require(kinoko_bind_act_resource_root(resource, vm, table.data())==1,"bind resource root");
     destroy(table); // The resource is now the table's only strong owner.
-    require(kinoko_bind_act_resource_root((void*)(uintptr_t)(address(resource)), (struct SQVM*)(uintptr_t)(address(vm)), reinterpret_cast<int32_t*>(resource+offsetof(R,environment)))==1,"self-rebinding retains last root");
+    require(kinoko_bind_act_resource_root(resource, vm, reinterpret_cast<int32_t*>(resource+offsetof(R,environment)))==1,"self-rebinding retains last root");
     weak.push(); require(SQ_SUCCEEDED(sq_getweakrefval(vm,-1)) && sq_gettype(vm,-1)==OT_TABLE,"self-bind does not invalidate weakref"); sq_pop(vm,2);
     auto value=load<HSQOBJECT>(resource+offsetof(R,environment)); sq_release(vm,&value); store(resource+offsetof(R,environment),empty());
     weak.push(); sq_getweakrefval(vm,-1); require(sq_gettype(vm,-1)==OT_NULL,"last root releases table"); sq_pop(vm,2);
@@ -98,11 +100,16 @@ void callbacks(HSQUIRRELVM vm) {
     Pair table(vm), closure(vm), weak_table(vm), weak_closure(vm);
     sq_newtable(vm); table.capture();
     evaluate(vm,"return function() { return 17; };",&closure);
-    require(kinoko_sqrat_set_pair((struct SQVM *)(vm), table.data(), "Update", closure.data()),"publish callback");
-    auto object=wrapper(vm,table);
-    std::array<unsigned char,84> script; script.fill(0xa7);
-    const auto offset=25; store(script.data()+offset,address(vm));
-    store(script.data()+offset+4,empty()); store(script.data()+offset+12,empty());
+    require(kinoko_sqrat_set_pair(vm, table.data(), "Update", closure.data()),"publish callback");
+    kinoko::act::LayerObjectRecord object{kinoko_sqrat_object_vtable(), vm, table.words, 0, {}};
+    using Callback = kinoko::act::ActCallbackRecord;
+    std::array<unsigned char, sizeof(kinoko::act::ScriptStorageRecord) + 2> script;
+    script.fill(0xa7);
+    constexpr int32_t offset = 1 + offsetof(kinoko::act::ScriptStorageRecord, update);
+    auto* record = script.data() + offset;
+    store(record + offsetof(Callback, vm), vm);
+    store(record + offsetof(Callback, environment), empty());
+    store(record + offsetof(Callback, closure), empty());
     const auto before=script;
     auto environment=table.get(), function=closure.get();
     table.push(); sq_weakref(vm,-1); weak_table.capture(); sq_pop(vm,1);
@@ -113,19 +120,19 @@ void callbacks(HSQUIRRELVM vm) {
         sq_addref(vm,&value); sq_pop(vm,1);
         return last == SQFalse;
     };
-    kinoko_copy_act_callback((struct SQVM*)(uintptr_t)(address(vm)), (void*)(uintptr_t)(address(script.data())), offset, (void*)(uintptr_t)(address(object.data())), "Update");
-    require(load<int32_t>(script.data()+offset)==address(vm),"callback stores actual VM");
-    require(data_bits(load<HSQOBJECT>(script.data()+offset+4))==data_bits(environment),"callback environment");
-    require(data_bits(load<HSQOBJECT>(script.data()+offset+12))==data_bits(function),"callback closure");
+    kinoko_copy_act_callback(vm, script.data(), offset, &object, "Update");
+    require(load<SQVM*>(record + offsetof(Callback, vm)) == vm,"callback stores actual VM");
+    require(data_bits(load<HSQOBJECT>(record + offsetof(Callback, environment)))==data_bits(environment),"callback environment");
+    require(data_bits(load<HSQOBJECT>(record + offsetof(Callback, closure)))==data_bits(function),"callback closure");
     require(has_extra_handle(environment) && has_extra_handle(function),"callback owns both pairs independently");
-    kinoko_copy_act_callback((struct SQVM*)(uintptr_t)(address(vm)), (void*)(uintptr_t)(address(script.data())), offset, (void*)(uintptr_t)(address(object.data())), "Update");
+    kinoko_copy_act_callback(vm, script.data(), offset, &object, "Update");
     require(has_extra_handle(environment) && has_extra_handle(function),"callback replacement balances handles");
-    kinoko_release_act_callback((void*)(uintptr_t)(address(script.data()+offset)));
-    kinoko_release_act_callback((void*)(uintptr_t)(address(script.data()+offset)));
+    kinoko_release_act_callback(record);
+    kinoko_release_act_callback(record);
     require(!has_extra_handle(environment) && !has_extra_handle(function),"source callback destruction is balanced and repeatable");
-    kinoko_copy_act_callback((struct SQVM*)(uintptr_t)(address(vm)), (void*)(uintptr_t)(address(script.data())), offset, (void*)(uintptr_t)(address(object.data())), "Update");
-    kinoko_copy_act_callback((struct SQVM*)(uintptr_t)(address(vm)), (void*)(uintptr_t)(address(script.data())), offset, (void*)(uintptr_t)(address(object.data())), "Missing");
-    require(load<HSQOBJECT>(script.data()+offset+4)._type==OT_NULL && load<HSQOBJECT>(script.data()+offset+12)._type==OT_NULL,"missing callback clears old pairs");
+    kinoko_copy_act_callback(vm, script.data(), offset, &object, "Update");
+    kinoko_copy_act_callback(vm, script.data(), offset, &object, "Missing");
+    require(load<HSQOBJECT>(record + offsetof(Callback, environment))._type==OT_NULL && load<HSQOBJECT>(record + offsetof(Callback, closure))._type==OT_NULL,"missing callback clears old pairs");
     require(!has_extra_handle(environment) && !has_extra_handle(function),"missing lookup releases callback references");
     for (auto* owner : {&table,&closure}) {
         auto value=owner->get();
@@ -142,7 +149,7 @@ void callbacks(HSQUIRRELVM vm) {
         weak->push(); sq_getweakrefval(vm,-1);
         require(sq_gettype(vm,-1)==OT_NULL,"callback replacement leaves no leaked external handle"); sq_pop(vm,2);
     }
-    for(size_t i=0;i<script.size();++i) if(i<offset || i>=offset+20) require(script[i]==before[i],"callback neighbor canaries");
+    for(size_t i=0;i<script.size();++i) if(i<offset || i >= offset + sizeof(Callback)) require(script[i]==before[i],"callback neighbor canaries");
 }
 SQInteger write_bytecode(SQUserPointer destination, SQUserPointer data, SQInteger length) {
     auto& output=*static_cast<std::vector<unsigned char>*>(destination);
@@ -156,32 +163,35 @@ std::vector<unsigned char> bytecode(HSQUIRRELVM vm, const char* source) {
 void embedded(HSQUIRRELVM vm) {
     Top restore(vm); Pair environment(vm); sq_newtable(vm); environment.capture();
     auto data=bytecode(vm,"this.answer <- 713;\n");
-    std::array<unsigned char,110> script{};
-    store(script.data()+92,address(data.data())); store(script.data()+96,static_cast<int32_t>(data.size()));
+    kinoko::act::ScriptStorageRecord script{};
+    script.bytes = data.data();
+    script.size = static_cast<uint32_t>(data.size());
     sq_pushinteger(vm,812); const auto base=sq_gettop(vm);
-    require(kinoko_execute_embedded_act_script((struct SQVM*)(uintptr_t)(address(vm)), (void*)(uintptr_t)(address(script.data())), environment.data())==1,"load and execute supplied bytecode");
+    require(kinoko_execute_embedded_act_script(vm, &script, environment.data())==1,"load and execute supplied bytecode");
     top(vm,base,"embedded execution restores stack"); require(get_integer(vm)==812,"embedded sentinel survives");
     environment.push(); sq_pushstring(vm,"answer",-1); require(SQ_SUCCEEDED(sq_get(vm,-2)) && get_integer(vm)==713,"uses supplied environment, not root"); sq_pop(vm,2);
     for(int32_t truncated : {0,1,2,7,static_cast<int32_t>(data.size()-1)}) {
-        store(script.data()+96,truncated);
-        require(kinoko_execute_embedded_act_script((struct SQVM*)(uintptr_t)(address(vm)), (void*)(uintptr_t)(address(script.data())), environment.data())==0,"truncated bytecode rejected");
+        script.size = static_cast<uint32_t>(truncated);
+        require(kinoko_execute_embedded_act_script(vm, &script, environment.data())==0,"truncated bytecode rejected");
         top(vm,base,"failed read restores stack");
     }
     auto throwing=bytecode(vm,"throw \"embedded failure\";\n");
-    store(script.data()+92,address(throwing.data())); store(script.data()+96,static_cast<int32_t>(throwing.size()));
-    require(!kinoko_execute_embedded_act_script((struct SQVM*)(uintptr_t)(address(vm)), (void*)(uintptr_t)(address(script.data())), environment.data()),"script execution failure reported"); top(vm,base,"throwing closure cleanup");
+    script.bytes = throwing.data();
+    script.size = static_cast<uint32_t>(throwing.size());
+    require(!kinoko_execute_embedded_act_script(vm, &script, environment.data()),"script execution failure reported"); top(vm,base,"throwing closure cleanup");
     unsigned char raw[5]={1,2,3,4,5}, result[9]; std::memset(result,0xa7,sizeof(result));
-    std::array<int32_t,3> stream{address(raw),5,address(raw)};
-    require(kinoko_script_read_memory(stream.data(),result+1,3)==3,"partial stream read");
-    require(kinoko_script_read_memory(stream.data(),result+4,9)==2,"clamped final stream read");
-    require(kinoko_script_read_memory(stream.data(),result+6,1)==0,"stream EOF");
+    KinokoScriptMemoryReader stream{raw, 5, raw};
+    require(kinoko_script_read_memory(&stream,result+1,3)==3,"partial stream read");
+    require(kinoko_script_read_memory(&stream,result+4,9)==2,"clamped final stream read");
+    require(kinoko_script_read_memory(&stream,result+6,1)==0,"stream EOF");
     require(result[0]==0xa7 && result[6]==0xa7 && std::memcmp(result+1,raw,5)==0,"read length and canaries");
     const auto exhausted=stream;
-    require(kinoko_script_read_memory(stream.data(),result,-1)==0 && stream==exhausted,"negative request is nonmutating");
+    require(kinoko_script_read_memory(&stream,result,-1)==0 && stream.base == exhausted.base &&
+        stream.size == exhausted.size && stream.cursor == exhausted.cursor,"negative request is nonmutating");
 }
 SQRESULT text_call(HSQUIRRELVM vm, SQInteger count, SQBool result, SQBool errors) {
     require(count == 1 && result == SQTrue && errors == SQTrue, "text script call flags");
-    return kinoko_sq_call((SQVM*)(uintptr_t)(address(vm)), count, result, errors);
+    return kinoko_sq_call(vm, count, result, errors);
 }
 void text_scripts(HSQUIRRELVM vm) {
     Top restore(vm);
@@ -212,7 +222,8 @@ void text_scripts(HSQUIRRELVM vm) {
     }
 }
 void values(HSQUIRRELVM vm) {
-    Top restore(vm); std::array<int32_t,3> object{},copy{};
+    Top restore(vm);
+    std::array<int32_t, sizeof(ObjectStorage) / sizeof(int32_t)> object{}, copy{};
     const char raw[5]={'a','b','\0','c','d'};
     require(kinoko_squirrel_object_from_string(object.data(),raw,5),"construct from bounded string");
     const char* text=nullptr; require(kinoko_squirrel_object_string(object.data(),&text) && std::string(text)=="ab","embedded NUL retains old string semantics");
@@ -220,31 +231,32 @@ void values(HSQUIRRELVM vm) {
     require(kinoko_squirrel_object_copy(copy.data(),copy.data()),"self-copy keeps owned value");
     const auto slot=kinoko_push_script_object(vm, copy.data());
     require(slot==kinoko_sq_get_up(vm, -1) && get_string(vm)=="ab","push returns source slot address"); sq_pop(vm,1);
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(object.data())));
+    kinoko_sqplus_object_destroy(object.data());
     require(kinoko_squirrel_object_string(copy.data(),&text) && std::string(text)=="ab","copy survives source destruction");
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(copy.data())));
+    kinoko_sqplus_object_destroy(copy.data());
     require(kinoko_squirrel_object_from_pair(object.data(),OT_INTEGER,-71),"integer pair construction");
     text=raw; require(!kinoko_squirrel_object_string(object.data(),&text) && text==raw,"failed string conversion leaves output");
     const auto previous=object;
     require(!kinoko_squirrel_object_from_string(object.data(),raw,0x1000001u) && object==previous,"oversized length rejected before read/write");
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(object.data())));
+    kinoko_sqplus_object_destroy(object.data());
     require(kinoko_squirrel_object_from_string(object.data(),raw,0),"empty string construction");
-    require(kinoko_squirrel_object_string(object.data(),&text) && !*text,"zero length is empty"); (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(object.data())));
+    require(kinoko_squirrel_object_string(object.data(),&text) && !*text,"zero length is empty"); kinoko_sqplus_object_destroy(object.data());
     require(kinoko_squirrel_object_from_string(object.data(),raw,2),"nonterminated bounded prefix");
-    require(kinoko_squirrel_object_string(object.data(),&text) && std::string(text)=="ab","bounded no-overread text"); (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(object.data())));
+    require(kinoko_squirrel_object_string(object.data(),&text) && std::string(text)=="ab","bounded no-overread text"); kinoko_sqplus_object_destroy(object.data());
 }
 void callback_call(HSQUIRRELVM vm) {
     Top restore(vm); Pair closure(vm), environment(vm); root(vm,environment);
-    std::array<unsigned char,28> state{};
-    store(state.data(),address(vm)); store(state.data()+8,environment.get());
-    std::array<int32_t,3> temporary{};
+    KinokoScriptCallback state{};
+    state.vm = vm;
+    ObjectView(&state.environment).write(environment.get());
+    KinokoOwnedObjectWords temporary{};
     for(bool fail : {false,true}) {
         evaluate(vm,fail ? "return function(arg) { throw \"failed\"; };" : "return function(arg) { if (arg != 93) throw \"arg\";\nreturn 77; };",&closure);
-        store(state.data()+20,closure.get());
-        ObjectView value(temporary.data()); value.initialize(kinoko_squirrel_object_vtable());
+        ObjectView(&state.closure).write(closure.get());
+        ObjectView value(&temporary); value.initialize(kinoko_squirrel_object_vtable());
         sq_newuserdata(vm,4); sq_setreleasehook(vm,-1,release_userdata); value.capture(vm,-1); sq_pop(vm,1);
         const auto before=releases; const auto base=sq_gettop(vm);
-        const auto result=kinoko_script_callback_invoke_owned((KinokoScriptCallback *)(intptr_t)(address(state.data())), (KinokoOwnedObjectWords *)(intptr_t)(address(temporary.data())), OT_INTEGER, 93);
+        const auto result=kinoko_script_callback_invoke_owned(&state, &temporary, OT_INTEGER, 93);
         require(fail ? SQ_FAILED(result) : SQ_SUCCEEDED(result),"callback forwards call status");
         require(releases==before+1 && value.value()._type==OT_NULL,"temporary consumed on either call result");
         top(vm,base+(fail ? 1 : 0),"success pops closure/result; failure retains closure");
@@ -260,7 +272,7 @@ int main() {
             constructors(vm); resource_roots(vm); callbacks(vm); embedded(vm); values(vm); callback_call(vm); text_scripts(vm);
             sq_newthread(vm,64); HSQUIRRELVM child=nullptr; sq_getthread(vm,-1,&child);
             embedded(child); callbacks(child);
-            require(kinoko_primary_vm==reinterpret_cast<SQVM*>(vm),"child execution restores host VM");
+            require(kinoko_primary_vm==vm,"child execution restores host VM");
             sq_pop(vm,1); top(vm,0,"all root test operations balanced");
             std::printf("game objects pass %d: construction, bytecode, callback, strings, ownership OK\n",pass+1);
             kinoko_primary_vm=nullptr;
