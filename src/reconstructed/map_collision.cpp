@@ -17,11 +17,11 @@ static_assert(offsetof(KinokoCollisionRecord,index)==2*sizeof(void*));
 
 extern "C" int32_t kinoko_map_collision_append(KinokoCollisionState *state,
     int32_t *count, const unsigned char *chip, const void *placement, int32_t index) {
+    if (!state || !count || *count < 0) return 0;
     const uint32_t required = static_cast<uint32_t>(*count) + 1;
     if (required > INT32_MAX / sizeof(KinokoCollisionRecord)) return 0;
     auto hits = StateView(state).view(&StateRecord::hits);
-    // The sole integer-pointer boundary is the existing native_buffer ABI.
-    if (!kinoko_native_buffer_ensure((void*)(hits.data()), required * sizeof(KinokoCollisionRecord))) return 0;
+    if (!kinoko_native_buffer_ensure(hits.data(), required * sizeof(KinokoCollisionRecord))) return 0;
     auto *records = hits.get(&HitBuffer::begin);
     records[*count] = {chip, placement, index};
     ++*count;

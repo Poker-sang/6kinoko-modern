@@ -40,17 +40,25 @@ extern "C" void kinoko_native_buffer_destroy(void* slot) {
     delete BufferView(slot).get(&BufferRecord::owner);publish(slot,nullptr);
 }
 extern "C" int32_t kinoko_native_buffer_ensure(void* slot,uint32_t bytes) {
+    if (!slot) return 0;
     try {
         check(bytes);
         const BufferView view(slot);
-        const auto previous=view.load();
-        auto* owner=previous.owner;
-        // Preserve the original unsigned range validation even for malformed
-        // fixture ranges, without subtracting pointers to unrelated objects.
-        const auto used=reinterpret_cast<uintptr_t>(previous.end)-
-            reinterpret_cast<uintptr_t>(previous.begin);
-        if(used>0x7ffffffcu || used%4 || used>bytes && (!owner || used>owner->size()*4)) return 0;
-        if(owner && owner->size()*4>=bytes) return 1;
+        const auto previous = view.load();
+        const auto start = reinterpret_cast<uintptr_t>(previous.begin);
+        const auto end = reinterpret_cast<uintptr_t>(previous.end);
+        if (end < start || (!start && end)) return 0;
+        const auto used = end - start;
+        if (used % sizeof(uint32_t)) return 0;
+        if (const auto* owner = previous.owner) {
+            // Validate the old allocation before growth can hide a corrupt range.
+            const auto allocated = owner->size() * sizeof(uint32_t);
+            if (previous.begin != (owner->empty() ? nullptr : owner->data()) || used > allocated)
+                return 0;
+            if (allocated >= bytes) return 1;
+        } else if (used > bytes) {
+            return 0;
+        }
         if(!kinoko_native_buffer_resize(slot,bytes)) return 0;
         auto* begin=view.get(&BufferRecord::begin);
         view.set(&BufferRecord::end,begin?begin+used/sizeof(uint32_t):nullptr);

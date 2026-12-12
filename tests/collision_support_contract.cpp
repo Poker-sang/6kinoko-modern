@@ -157,6 +157,26 @@ int main() {
     CHECK(kinoko_collision_query_actor_map(fixture.collision(),fixture.layouts[8],actor(fixture.rider),8,&count));
     CHECK(count==2 && fixture.state.hits.begin[0].layout==&pair[0] && fixture.state.hits.begin[1].layout==&pair[1]);
     CHECK(fixture.rider.chip_cache_storage==event_cache);
+
+    auto& output = fixture.state.hits;
+    const auto prior = output;
+    int32_t invalid_count = -1;
+    CHECK(!kinoko_map_collision_append(fixture.collision(), &invalid_count, chip.bytes, pair, 0));
+    CHECK(invalid_count == -1 && output.begin == prior.begin && output.end == prior.end);
+    CHECK(output.begin[0].layout == &pair[0] && output.begin[1].layout == &pair[1]);
+    ++output.begin;
+    CHECK(!kinoko_native_buffer_ensure(&output, sizeof(*output.begin)));
+    output = prior;
+
+    // Growth must reject an overrun of the current allocation, even if it would fit afterwards.
+    kinoko::collision::HitBuffer small{};
+    CHECK(kinoko_native_buffer_resize(&small, sizeof(*small.begin)));
+    const auto valid = small;
+    small.end = reinterpret_cast<KinokoCollisionRecord*>(reinterpret_cast<uintptr_t>(small.end) + sizeof(*small.begin));
+    CHECK(!kinoko_native_buffer_ensure(&small, 2 * sizeof(*small.begin)));
+    CHECK(small.begin == valid.begin && small.storage_owner == valid.storage_owner);
+    kinoko_native_buffer_destroy(&small);
+
     kinoko::map::ManagerRecord events{};
     auto* manager = reinterpret_cast<KinokoMapManager*>(&events);
     kinoko_map_containers_construct(manager);
