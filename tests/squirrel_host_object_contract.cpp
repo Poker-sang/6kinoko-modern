@@ -2,6 +2,7 @@
 #include "kinoko/squirrel_host_compat.h"
 #include "kinoko/squirrel_host_object.hpp"
 #include "kinoko/squirrel_pair.hpp"
+#include "kinoko/squirrel_type_key.hpp"
 #include "kinoko/squirrel_object.h"
 #include "kinoko/squirrel_source_runtime.h"
 #include "sqpcheader.h"
@@ -392,12 +393,12 @@ void native_instances(HSQUIRRELVM vm) {
     sq_pushstring(vm, "__ot", -1);
     require(SQ_SUCCEEDED(sq_get(vm, -2)), "native map present");
     for (void* key : {kinoko_native_void_type(), static_cast<void*>(&base_tag)}) {
-        sq_pushinteger(vm, reinterpret_cast<intptr_t>(key));
+        push_type_key(vm, key);
         require(SQ_SUCCEEDED(sq_rawget(vm, -2)), "base/void mapping present");
         require(SQ_SUCCEEDED(sq_getuserpointer(vm, -1, &actual)) && actual == &native_data, "base/void pointer value");
         sq_pop(vm, 1);
     }
-    sq_pushinteger(vm, reinterpret_cast<intptr_t>(&excluded_tag));
+    push_type_key(vm, &excluded_tag);
     require(SQ_FAILED(sq_rawget(vm, -2)), "final __ca element stays excluded");
     sq_pop(vm, 1); // map
     require(instance_releases == before_release, "stack still owns native instance");
