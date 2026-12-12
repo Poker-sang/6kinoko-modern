@@ -628,8 +628,8 @@ const KinokoRuntimeBootSymbols *kinoko_runtime_boot_symbols(void) {
     return &symbols;
 }
 
-void kinoko_application_initialize_host(void) {
-    kinoko_runtime_initialize_objects(kinoko_runtime_boot_symbols());
+int32_t kinoko_application_initialize_host(void) {
+    return kinoko_runtime_initialize_objects(kinoko_runtime_boot_symbols());
 }
 
 const char *kinoko_application_title(void) { return kinoko_application_title_text; }

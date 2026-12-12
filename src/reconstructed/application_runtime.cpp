@@ -128,7 +128,7 @@ bool initialize(const Configuration& configuration) {
     if (configuration.graphics) {
         if (!kinoko_graphics_create(configuration.width, configuration.height)) return false;
         state.graphics_initialized = true;
-        kinoko_renderer_initialize();
+        if (!kinoko_renderer_initialize()) return false;
         state.renderer_initialized = true;
     }
     if (!initialize_input_audio(configuration)) return false;
@@ -298,6 +298,7 @@ extern "C" void kinoko_application_shutdown() {
     if (state.renderer_initialized) {
         kinoko_renderer_before_reset(&kinoko_renderer);
         kinoko_remove_device_listener(&kinoko_renderer.listener);
+        kinoko_renderer.device = nullptr;
         state.renderer_initialized = false;
     }
     if (state.graphics_initialized) { kinoko_graphics_release(); state.graphics_initialized = false; }
@@ -305,7 +306,7 @@ extern "C" void kinoko_application_shutdown() {
 }
 extern "C" int kinoko_application_run(int show_command) {
     using namespace kinoko::application;
-    kinoko_application_initialize_host();
+    if (!kinoko_application_initialize_host()) return 1;
     if (!kinoko_use_executable_directory()) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Startup error",
             "Cannot access the executable directory.", nullptr);

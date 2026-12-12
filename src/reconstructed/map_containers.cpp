@@ -1,6 +1,7 @@
 #include "kinoko/map_manager_records.hpp"
 #include "kinoko/map_containers.h"
 #include "kinoko/map_layout_records.hpp"
+#include "kinoko/memory_access.hpp"
 #include <list>
 #include <vector>
 #include <new>
@@ -20,7 +21,7 @@ Containers& state(KinokoMapManager* manager) { return *manager_view(manager).get
 }
 using namespace kinoko::map;
 extern "C" void kinoko_map_containers_construct(KinokoMapManager* manager) {
-    manager_view(manager).set(&ManagerRecord::containers, new Containers);
+    manager_view(manager).set(&ManagerRecord::containers, kinoko::memory::allocate_container<Containers>());
 }
 extern "C" void kinoko_map_containers_clear(KinokoMapManager* manager) {
     auto& value = state(manager);

@@ -1,5 +1,6 @@
 #include "kinoko/actor_priority.h"
 #include "kinoko/actor_records.hpp"
+#include "kinoko/memory_access.hpp"
 #include <iterator>
 #include <map>
 #include <memory>
@@ -28,12 +29,8 @@ void* token(Tree& items, Tree::iterator position) {
 }
 
 extern "C" void kinoko_priority_construct(void* index) {
-    Tree* items = nullptr;
-    try {
-        items = new Tree;
-    } catch (const std::bad_alloc&) {
-        // An empty index may retry allocation on its first insertion.
-    }
+    // A standalone empty index may retry allocation on its first insertion.
+    auto* items = kinoko::memory::allocate_container<Tree>();
     const IndexView view(index);
     view.set(&TreeIndex::head, static_cast<void*>(items));
     view.set(&TreeIndex::count, int32_t{0});

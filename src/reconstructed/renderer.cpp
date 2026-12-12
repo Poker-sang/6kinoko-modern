@@ -18,7 +18,10 @@ extern "C" int32_t kinoko_renderer_initialize(void) {
     if (kinoko_renderer.device || !device) return 0;
     kinoko_renderer.device = device;
     kinoko_trace("401ae0:pre-list");
-    kinoko_add_device_listener(&kinoko_renderer.listener);
+    if (!kinoko_add_device_listener(&kinoko_renderer.listener)) {
+        kinoko_renderer.device = nullptr;
+        return 0;
+    }
     kinoko_trace("401ae0:post-list");
     kinoko_renderer.clear_color = 0;
     kinoko_renderer.present_pending = 0;

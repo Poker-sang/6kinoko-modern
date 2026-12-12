@@ -7,11 +7,9 @@
 #include "kinoko/actor_methods.h"
 #include "kinoko/animation_storage.h"
 #include "kinoko/integer_vector.h"
-#include "kinoko/integer_map.h"
 #include "kinoko/native_buffer.h"
-#include <cstdlib>
-#include <cstring>
 #include <climits>
+#include <new>
 
 extern "C" int32_t kinoko_collision_dispatch_all(KinokoActorManager *);
 namespace {
@@ -35,28 +33,46 @@ void retire(const ManagerView manager, const ActorView actor) {
 extern "C" KinokoActorManager *kinoko_actor_manager_construct(KinokoActorManager *manager) {
     if (!manager) return nullptr;
     // Clear only the verified host prefix; never overwrite caller tail storage.
-    ManagerView(manager).clear();
     const ManagerView state(manager);
-    state.set(&ManagerPrefix::methods,kinoko_actor_owner_methods());
+    state.clear();
+    auto* animations = state.bytes(&ManagerPrefix::animations);
+    KinokoIntegerVector textures{};
+    auto* actors = state.bytes(&ManagerPrefix::actors);
+    auto layers = state.get(&ManagerPrefix::render_layers);
+    const auto rollback = [&]() -> KinokoActorManager* {
+        for (auto* layer : layers) delete layer;
+        kinoko_priority_destroy(actors);
+        kinoko_integer_vector_destroy(&textures);
+        kinoko_animation_list_destroy(animations);
+        kinoko_animation_lookup_destroy(manager);
+        // The base destructor consumes the pool and requires a live owner list.
+        if (state.get(&ManagerPrefix::owner_list))
+            kinoko_method_actor_owner_delete(manager, nullptr, 0);
+        state.clear();
+        return nullptr;
+    };
+
+    state.set(&ManagerPrefix::methods, kinoko_actor_owner_methods());
     kinoko_actor_owner_list_construct(manager);
-    auto *pool=kinoko_actor_pool_create();
-    if (!pool) return nullptr;
-    state.set(&ManagerPrefix::pool,pool);
+    if (!state.get(&ManagerPrefix::owner_list)) return rollback();
+    auto* pool = kinoko_actor_pool_create();
+    if (!pool) return rollback();
+    state.set(&ManagerPrefix::pool, pool);
     kinoko_animation_lookup_construct(manager);
-    kinoko_animation_list_construct(state.bytes(&ManagerPrefix::animations));
-    kinoko_integer_vector_construct((KinokoIntegerVector*)(state.bytes(&ManagerPrefix::textures)));
-    kinoko_priority_construct(state.bytes(&ManagerPrefix::actors));
-    for (int32_t i=0;i<4;++i) {
-        auto *layer=static_cast<RenderLayerRecord *>(std::calloc(1,sizeof(RenderLayerRecord)));
-        if (!layer) return nullptr;
-        const RecordView<RenderLayerRecord> view(layer);
-        view.set(&RenderLayerRecord::methods,kinoko_actor_render_layer_methods());
-        view.set(&RenderLayerRecord::manager,manager);
-        view.set(&RenderLayerRecord::index,i);
-        auto layers=state.get(&ManagerPrefix::render_layers);
-        layers[i]=layer;
-        state.set(&ManagerPrefix::render_layers,layers);
+    if (!state.get(&ManagerPrefix::animation_lookup).owner) return rollback();
+    kinoko_animation_list_construct(animations);
+    if (!state.get(&ManagerPrefix::animations).head) return rollback();
+    kinoko_integer_vector_construct(&textures);
+    if (!textures.owner) return rollback();
+    kinoko_priority_construct(actors);
+    if (!state.get(&ManagerPrefix::actors).head) return rollback();
+    for (size_t i = 0; i < layers.size(); ++i) {
+        layers[i] = new (std::nothrow) RenderLayerRecord{
+            kinoko_actor_render_layer_methods(), manager, static_cast<int32_t>(i), 0, 0};
+        if (!layers[i]) return rollback();
     }
+    state.set(&ManagerPrefix::textures, textures);
+    state.set(&ManagerPrefix::render_layers, layers);
     return manager;
 }
 

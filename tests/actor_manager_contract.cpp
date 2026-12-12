@@ -1,4 +1,7 @@
-#include "kinoko/integer_map.h"
+#include "kinoko/animation_storage.h"
+#include "kinoko/game_host.h"
+#include "kinoko/renderer.h"
+#include "kinoko/timer_events.h"
 #include "kinoko/actor_manager.h"
 #include "kinoko/actor_records.hpp"
 #include "kinoko/actor_pool_dispatch.hpp"
@@ -12,6 +15,8 @@
 using namespace kinoko::actor;
 namespace {
 ManagerPrefix manager{};
+KinokoActorPool* available_pool = nullptr;
+int map_attempts = 0, pool_attempts = 0, cleanup_registrations = 0, layer_publications = 0;
 std::array<ActorRecord,6> actors{};
 std::vector<int> steps,motions,renders,retired,phases;
 bool mutate=false, observe_retirement=false, insert_during_clear=false, clear_during_tick=false;
@@ -46,16 +51,27 @@ int32_t __fastcall retire_pool(KinokoActorPool *,void *,uint32_t handle) {
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"manager line %d: %s\n",__LINE__,#x);return 1; } } while(0)
 }
 extern "C" {
-// Host dependencies are deliberately inert; the scheduler and priority/native
-// buffers below are production implementations. Integration remains in stage_contract.
-const void *kinoko_actor_owner_methods(void) { return nullptr; }
-const void *kinoko_actor_render_layer_methods(void) { return nullptr; }
-KinokoActorPool *kinoko_actor_pool_construct(KinokoActorPool *p) { return p; }
-KinokoActorPool *kinoko_actor_pool_create() { return static_cast<KinokoActorPool*>(std::calloc(1,sizeof(void*))); }
-KinokoIntegerMap* kinoko_integer_map_create(void) { return 0; }
-void kinoko_animation_list_construct(void*) {}
-void kinoko_animation_lookup_construct(KinokoActorManager*) {}
-void kinoko_integer_vector_construct(KinokoIntegerVector*) {}
+// Exercise the real startup path and containers without opening devices or archives.
+void kinoko_trace(const char*) {}
+void kinoko_trace_i32(const char*, int32_t) {}
+void kinoko_graphics_initialize_runtime() {}
+KinokoRenderer* kinoko_renderer_construct() { static KinokoRenderer renderer{}; return &renderer; }
+void kinoko_initialize_texture_cache() {}
+void kinoko_archive_initialize() {}
+int32_t kinoko_register_stage_list_cleanup() { ++cleanup_registrations; return 0; }
+int32_t kinoko_register_render_queue_cleanup() { ++cleanup_registrations; return 0; }
+int32_t kinoko_register_sound_tree_cleanup() { ++cleanup_registrations; return 0; }
+void kinoko_application_construct() {}
+void kinoko_frame_timer_initialize() noexcept(false) {}
+KinokoMapManager* kinoko_map_manager_construct(KinokoMapManager* map) { return ++map_attempts == 1 ? nullptr : map; }
+void* kinoko_map_manager_containers(KinokoMapManager* map) { return map; }
+void kinoko_actor_trace_render_layers(KinokoActorManager* owner) {
+    require(owner == receiver());
+    ++layer_publications;
+}
+const void* kinoko_actor_owner_methods() { static const int table = 1; return &table; }
+const void* kinoko_actor_render_layer_methods() { static const int table = 2; return &table; }
+KinokoActorPool* kinoko_actor_pool_create() { ++pool_attempts; return available_pool; }
 KinokoActor* kinoko_actor_set_init_data(KinokoActor* a,const void*) { return a; }
 int32_t kinoko_actor_initialize(KinokoActor *,KinokoActorManager *,const KinokoOwnedObjectWords *,float,float,float,const KinokoOwnedObjectWords *) { return initialize_ok; }
 int32_t kinoko_collision_dispatch_all(KinokoActorManager *) { phases.push_back(1);return 0; }
@@ -82,10 +98,24 @@ int32_t kinoko_actor_render_host(KinokoActor *actor,KinokoCamera *) {
 int main() {
     const PoolMethods methods{delete_pool, acquire_pool, retire_pool};
     const auto* pool = &methods;
-    manager.pool=reinterpret_cast<KinokoActorPool *>(&pool);
-    kinoko_priority_construct(&manager.actors);
-    std::array<RenderLayerRecord,4> layers{};
-    for (size_t i=0;i<4;++i) manager.render_layers[i]=&layers[i];
+    int map_token{};
+    KinokoActorManager* published = nullptr;
+    const KinokoRuntimeBootSymbols boot{reinterpret_cast<KinokoMapManager*>(&map_token), receiver(), &published};
+    CHECK(!kinoko_runtime_initialize_objects(nullptr) && !cleanup_registrations);
+    CHECK(!kinoko_runtime_initialize_objects(&boot) && !published && !pool_attempts);
+    CHECK(!kinoko_runtime_initialize_objects(&boot) && !published && pool_attempts == 1);
+    CHECK(!manager.methods && !manager.owner_list && !manager.pool && !layer_publications);
+    available_pool = reinterpret_cast<KinokoActorPool*>(&pool);
+    CHECK(kinoko_runtime_initialize_objects(&boot) && published == receiver());
+    CHECK(kinoko_runtime_initialize_objects(&boot) && layer_publications == 1);
+    CHECK(cleanup_registrations == 3 && map_attempts == 2 && pool_attempts == 2);
+    CHECK(manager.owner_list && manager.pool == available_pool && manager.actors.head);
+    CHECK(manager.animations.head && manager.animation_lookup.owner && manager.textures.owner);
+    const auto& layers = manager.render_layers;
+    for (size_t i = 0; i < layers.size(); ++i) {
+        CHECK(layers[i] && layers[i]->methods == kinoko_actor_render_layer_methods());
+        CHECK(layers[i]->manager == receiver() && layers[i]->index == static_cast<int32_t>(i));
+    }
     const int priorities[]{0xffff,-1,7,0x10000,7,0};
     for (size_t i=0;i<actors.size();++i) {
         actors[i].id=static_cast<int>(i);
@@ -98,16 +128,16 @@ int main() {
     CHECK(kinoko_actor_manager_refresh(receiver())==5);
     const int order[]{1,2,4,0,3};
     for (size_t i=0;i<5;++i) CHECK(manager.iteration.begin[i]==actor_at(order[i]));
-    CHECK(layers[0].begin==0 && layers[0].end==1);
-    CHECK(layers[1].begin==1 && layers[1].end==3);
-    CHECK(layers[2].begin==3 && layers[2].end==4);
-    CHECK(layers[3].begin==4 && layers[3].end==5);
+    CHECK(layers[0]->begin==0 && layers[0]->end==1);
+    CHECK(layers[1]->begin==1 && layers[1]->end==3);
+    CHECK(layers[2]->begin==3 && layers[2]->end==4);
+    CHECK(layers[3]->begin==4 && layers[3]->end==5);
     CHECK(kinoko_actor_manager_reindex(receiver(),actor_at(2)));
     CHECK(kinoko_actor_manager_refresh(receiver())==5);
     CHECK(manager.iteration.begin[1]==actor_at(4) && manager.iteration.begin[2]==actor_at(2));
     CHECK(kinoko_actor_manager_render_layer(receiver(),nullptr,1)==12);
     CHECK(!kinoko_actor_manager_render_layer(receiver(), nullptr, 4));
-    layers[1].end = 6;
+    layers[1]->end = 6;
     CHECK(!kinoko_actor_manager_render_layer(receiver(), nullptr, 1));
     CHECK((renders==std::vector<int>{4,2}));
     // The second allocation can fail after the iteration buffer has grown.
@@ -135,14 +165,14 @@ int main() {
     kinoko_actor_manager_reset(receiver());
     CHECK(actors[1].owner_references==1 && manager.iteration_count==0);
     CHECK((retired==std::vector<int>{3,4,1,5}));
-    const auto old_end=layers[3].end;
+    const auto old_end=layers[3]->end;
     CHECK(kinoko_actor_manager_refresh(receiver())==0 && manager.cleanup_pending);
-    CHECK(layers[3].end==old_end); // empty refresh does not publish new ranges
+    CHECK(layers[3]->end==old_end); // empty refresh does not publish new ranges
     CHECK(!actors[0].priority_entry && !actors[1].priority_entry);
     actors[0].owner_references=1; actors[0].priority=0;
     CHECK(kinoko_actor_manager_reindex(receiver(),actor_at(0)));
-    layers[0].begin=17;
-    CHECK(kinoko_actor_manager_refresh(receiver())==1 && layers[0].begin==17);
+    layers[0]->begin=17;
+    CHECK(kinoko_actor_manager_refresh(receiver())==1 && layers[0]->begin==17);
     insert_during_clear=true;
     const auto before_clear=retired.size();
     kinoko_actor_manager_reset(receiver());
@@ -170,7 +200,10 @@ int main() {
     kinoko_priority_destroy(&manager.actors);
     kinoko_native_buffer_destroy(&manager.iteration);
     kinoko_native_buffer_destroy(&manager.callback_candidates);
-    kinoko_actor_owner_list_construct(receiver());
+    for (auto* layer : layers) delete layer;
+    kinoko_integer_vector_destroy(&manager.textures);
+    kinoko_animation_list_destroy(&manager.animations);
+    kinoko_animation_lookup_destroy(receiver());
     CHECK(kinoko_actor_owner_list_acquire(receiver()) == actor_at(1));
     CHECK(kinoko_actor_owner_list_acquire(receiver()) == actor_at(2));
     CHECK(kinoko_actor_owner_list_size(receiver()) == 2);

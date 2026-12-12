@@ -480,7 +480,9 @@ add_test(NAME actor_pool_contract COMMAND kinoko_actor_pool_contract)
 
 add_executable(kinoko_actor_manager_contract tests/actor_manager_contract.cpp
     src/reconstructed/actor_manager.cpp src/reconstructed/actor_priority.cpp
-    src/reconstructed/actor_owner_list.cpp src/reconstructed/native_buffer.cpp)
+    src/reconstructed/actor_owner_list.cpp src/reconstructed/native_buffer.cpp
+    src/reconstructed/animation_storage.cpp src/reconstructed/integer_vector.cpp
+    src/reconstructed/runtime_bootstrap.cpp)
 target_include_directories(kinoko_actor_manager_contract PRIVATE include)
 if(MSVC)
     target_compile_options(kinoko_actor_manager_contract PRIVATE /Od /RTC1)

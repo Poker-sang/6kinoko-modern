@@ -21,7 +21,7 @@ typedef struct KinokoRuntimeBootSymbols {
     KinokoActorManager **render_layer_owner_slot;
 } KinokoRuntimeBootSymbols;
 const KinokoRuntimeBootSymbols *kinoko_runtime_boot_symbols(void);
-void kinoko_runtime_initialize_objects(const KinokoRuntimeBootSymbols *symbols);
+int32_t kinoko_runtime_initialize_objects(const KinokoRuntimeBootSymbols *symbols);
 void kinoko_game_prepare_scripts(void);
 void kinoko_game_register_scripts(void);
 int32_t kinoko_game_initialize_input(KinokoInputManager *input);

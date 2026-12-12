@@ -1,6 +1,7 @@
 #include "kinoko/actor_owner_list.h"
 #include "kinoko/actor_records.hpp"
 #include "kinoko/actor_pool_dispatch.hpp"
+#include "kinoko/memory_access.hpp"
 #include <cstdlib>
 #include <list>
 #include <new>
@@ -13,7 +14,8 @@ Owners& owners(KinokoActorManager *manager) { return *static_cast<Owners *>(view
 }
 
 extern "C" void kinoko_actor_owner_list_construct(KinokoActorManager *manager) {
-    view(manager).set(&ManagerPrefix::owner_list,static_cast<void *>(new Owners));
+    auto* list = kinoko::memory::allocate_container<Owners>();
+    view(manager).set(&ManagerPrefix::owner_list, static_cast<void*>(list));
 }
 extern "C" uint32_t kinoko_actor_owner_list_size(KinokoActorManager *manager) {
     return static_cast<uint32_t>(owners(manager).size());
