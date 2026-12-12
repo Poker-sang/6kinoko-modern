@@ -689,6 +689,7 @@ set_source_files_properties(src/reconstructed/scene_operations.cpp PROPERTIES CO
 
 set_source_files_properties(
     src/squirrel/game_script_api.cpp
+    src/squirrel/global_registration.cpp
     src/squirrel/actor_initialization.cpp
     src/squirrel/script_callback_invocation.cpp
     src/squirrel/squirrel_source_runtime.cpp
@@ -777,6 +778,12 @@ target_include_directories(kinoko_squirrel_refcount_contract PRIVATE include
     "${KINOKO_SQUIRREL2_ROOT}/include" "${KINOKO_SQUIRREL2_ROOT}/squirrel")
 target_link_libraries(kinoko_squirrel_refcount_contract PRIVATE kinoko_squirrel_cpp_vm kinoko_legacy_abi)
 add_test(NAME squirrel_refcount_contract COMMAND kinoko_squirrel_refcount_contract)
+
+add_executable(kinoko_squirrel_vm_bootstrap_contract tests/squirrel_vm_bootstrap_contract.cpp
+    tests/allocation_failure.cpp)
+target_include_directories(kinoko_squirrel_vm_bootstrap_contract PRIVATE include "${KINOKO_SQUIRREL2_ROOT}/include")
+target_link_libraries(kinoko_squirrel_vm_bootstrap_contract PRIVATE kinoko_squirrel_cpp_vm)
+add_test(NAME squirrel_vm_bootstrap_contract COMMAND kinoko_squirrel_vm_bootstrap_contract)
 
 add_executable(kinoko_squirrel_host_object_contract tests/squirrel_host_object_contract.cpp)
 target_include_directories(kinoko_squirrel_host_object_contract PRIVATE include
@@ -942,7 +949,8 @@ add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 
 kinoko_add_compatibility_contracts(
     script_callback_status string_atlas input_device act_key_clone act_association map_chip_cache collision_support
-    pat_animation audio_runtime act_callback_ownership squirrel_source_vm game_script sqrat_object
+    pat_animation audio_runtime act_callback_ownership squirrel_source_vm squirrel_vm_bootstrap
+    game_script game_lifecycle sqrat_object
     act_document_optimized act_resource_pass act_runtime_owner stage_owner map_manager map_activation map_loading
 )
 # This Windows-only fixture runs in PowerShell, without a corresponding binary.
@@ -964,6 +972,7 @@ set(KINOKO_TOOL_TARGETS
     kinoko_scene_operations_contract
     kinoko_game_script_contract
     kinoko_game_lifecycle_contract
+    kinoko_squirrel_vm_bootstrap_contract
     kinoko_file_archive_contract
     kinoko_act_layer_contract
     kinoko_act_clock_contract

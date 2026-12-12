@@ -339,11 +339,8 @@ namespace {
 template<class Publish>
 int32_t register_root_class(SQVM* machine, Publish publish) {
     if (!machine) return static_cast<int32_t>(kinoko::graphics::error_argument);
-    kinoko::act::LayerObjectRecord root{};
-    if (!kinoko_sqrat_root_construct(&root, machine)) return static_cast<int32_t>(kinoko::graphics::error_failure);
-    SQVM* const vm = machine;
-    const bool published = publish(vm, &root);
-    kinoko_sqrat_object_release(&root);
+    kinoko::act::ScriptRoot root(machine);
+    const bool published = root && publish(machine, root.get());
     return published ? 0 : static_cast<int32_t>(kinoko::graphics::error_failure);
 }
 } // namespace
@@ -1495,23 +1492,19 @@ extern "C" int32_t __fastcall kinoko_method_register_chip_resource(
     return kinoko_register_chip_resource_class(vm);
 }
 
-int32_t kinoko_get_act_resource_class(SQVM* vm, KinokoActResource* resource, int32_t out[sizeof(HSQOBJECT)/sizeof(int32_t)]) {
-    if(kinoko::memory::load<const void*>(resource)==kinoko::mesh::resource_methods()) {
-        kinoko::act::LayerObjectRecord root{};
-        if(!kinoko_sqrat_root_construct(&root, vm)) return 0;
-        const auto ok=kinoko_publish_mesh_resource_class(vm, &root, out);
-        kinoko_sqrat_object_release(&root);return ok;
-    }
-    if (kinoko::memory::load<const void*>(resource) != kinoko_act_host_symbols()->chip_resource_vtable) {
+int32_t kinoko_get_act_resource_class(SQVM* vm, KinokoActResource* resource, int32_t* out) {
+    if (!vm || !resource || !out) return 0;
+    const auto* methods = kinoko::memory::load<const void*>(resource);
+    const bool mesh = methods == kinoko::mesh::resource_methods();
+    if (!mesh && methods != kinoko_act_host_symbols()->chip_resource_vtable) {
         copy_pair(out, kinoko_resource2d_class_pair);
         kinoko_sqrat_retain_pair(vm, out);
         return out[0] == OT_CLASS;
     }
-    kinoko::act::LayerObjectRecord root{};
-    if (!kinoko_sqrat_root_construct(&root, vm)) return 0;
-    const auto ok = kinoko_publish_chip_resource_class(vm, &root, out);
-    kinoko_sqrat_object_release(&root);
-    return ok;
+    kinoko::act::ScriptRoot root(vm);
+    if (!root) return 0;
+    return mesh ? kinoko_publish_mesh_resource_class(vm, root.get(), out)
+                : kinoko_publish_chip_resource_class(vm, root.get(), out);
 }
 
 // Resource Object/Table publication recovered from 4467E0/446920 and the
@@ -1899,29 +1892,15 @@ int32_t kinoko_root_table_register_resource(void* root_object,
     return result;
 }
 
-int32_t kinoko_root_table_construct_this(KinokoActRuntime* resource_ptr,
-                                                 SQVM* vm,
-                                                 void* output_ptr)
-{
-    kinoko::act::LayerObjectRecord root_object{nullptr, nullptr, {static_cast<int32_t>(OT_NULL), 0}, 0, {}};
-    int32_t result;
-
-    if (resource_ptr == 0 || vm == 0)
-        return (int32_t)0x80070057u;
-    if (!kinoko_sqrat_root_construct(&root_object, vm))
-        return (int32_t)0x80004005u;
-
-    /* 450E30 accepts an optional pre-existing Sqrat object only to verify
-       that it belongs to the same VM.  The normal loader passes nullptr. */
-    if (output_ptr != 0 &&
-        kinoko::act::LayerObjectView(output_ptr).get(&kinoko::act::LayerObjectRecord::vm) != vm) {
-        kinoko_sqrat_object_release(&root_object);
-        return (int32_t)0x80070057u;
-    }
-
-    result = kinoko_root_table_register_resource(&root_object, resource_ptr);
-    kinoko_sqrat_object_release(&root_object);
-    return result;
+int32_t kinoko_root_table_construct_this(KinokoActRuntime* runtime, SQVM* vm, void* existing) {
+    using namespace kinoko::act;
+    if (!runtime || !vm) return kinoko::graphics::error_argument;
+    ScriptRoot root(vm);
+    if (!root) return kinoko::graphics::error_failure;
+    // The optional object only verifies VM identity.
+    if (existing && LayerObjectView(existing).get(&LayerObjectRecord::vm) != vm)
+        return kinoko::graphics::error_argument;
+    return kinoko_root_table_register_resource(root.get(), runtime);
 }
 
 extern "C" int32_t __fastcall kinoko_method_bind_chip_object(KinokoActResource* resource, void *, void* object, const char *name) {

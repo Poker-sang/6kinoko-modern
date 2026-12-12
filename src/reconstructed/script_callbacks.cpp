@@ -71,7 +71,9 @@ extern "C" KinokoScriptCallback *kinoko_script_callback_construct(KinokoScriptCa
     auto* closure = view.bytes(&KinokoScriptCallback::closure);
     kinoko_sqplus_object_initialize(environment);
     kinoko_sqplus_object_initialize(closure);
-    kinoko_sqplus_object_assign(environment, kinoko_sqplus_root_object());
+    const auto* root = kinoko_sqplus_root_object();
+    if (!root) return nullptr;
+    kinoko_sqplus_object_assign(environment, root);
     // Keep the established null-name compatibility path (zero words), including
     // its external-reference cleanup. Named lookup uses the original root.
     KinokoOwnedObjectWords temporary{};

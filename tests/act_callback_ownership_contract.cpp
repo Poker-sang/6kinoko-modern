@@ -20,6 +20,10 @@
 #include <memory>
 #include <stdexcept>
 
+namespace {
+bool expect_missing_root = false;
+}
+
 extern "C" {
 SQVM* kinoko_primary_vm = nullptr;
 SQVM* kinoko_act_vm = nullptr;
@@ -36,7 +40,10 @@ int32_t kinoko_actor_step_key_storage[sizeof(KinokoOwnedObjectWords) / sizeof(in
 int32_t kinoko_actor_class_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
 void* kinoko_actor_step_key() { return kinoko_actor_step_key_storage; }
 const void* kinoko_actor_vtable() { static const int identity = 0; return &identity; }
-void* kinoko_sqplus_root_object() { std::abort(); }
+void* kinoko_sqplus_root_object() {
+    if (!expect_missing_root) std::abort();
+    return nullptr;
+}
 void kinoko_host_free_allocation(int32_t* allocation) { std::free(allocation); }
 const void* kinoko_squirrel_object_vtable() { static const int identity = 0; return &identity; }
 char kinoko_sqrat_trace_enabled = 0;
@@ -103,6 +110,14 @@ void callback_ownership(HSQUIRRELVM vm) {
     };
     // The by-value SqPlus argument is consumed even when the receiver is absent.
     kinoko_primary_vm = vm;
+    KinokoScriptCallback missing{};
+    expect_missing_root = true;
+    require(!kinoko_script_callback_construct(&missing, "Update"), "callback requires a root");
+    expect_missing_root = false;
+    require(missing.vm == vm && missing.environment.type == OT_NULL && missing.closure.type == OT_NULL,
+            "failed construction leaves two releasable empty objects");
+    kinoko_destroy_script_callback(&missing);
+
     KinokoOwnedObjectWords argument{};
     kinoko_sqplus_object_construct_value(&argument, function._type, kinoko::script::data_bits(function));
     require(has_extra_handle(function), "camera argument owns a closure reference");

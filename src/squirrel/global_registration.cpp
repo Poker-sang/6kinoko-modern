@@ -1,5 +1,6 @@
 #include "kinoko/squirrel_binding_detail.hpp"
 #include "kinoko/squirrel_local_object.hpp"
+#include "kinoko/act_script_class.hpp"
 #include "kinoko/script_registration.h"
 #include "kinoko/sqrat_object_bridge.h"
 #include "kinoko/squirrel_legacy_api.h"
@@ -82,23 +83,11 @@ extern "C" void kinoko_register_global_methods(void* root_table) {
 }
 
 namespace {
-// The root Sqrat wrapper is five Win32 words: vtable, VM, HSQOBJECT and flag.
-// Its HSQOBJECT is an external reference, not a SQObjectPtr placement object.
-struct RootTableStorage {
-    const void* vtable;
-    SQVM *vm;
-    HSQOBJECT value;
-    int32_t owns_value;
-};
-static_assert(sizeof(RootTableStorage) == 5*sizeof(void*));
-static_assert(offsetof(RootTableStorage, value) == 2*sizeof(void*));
-static_assert(offsetof(RootTableStorage, owns_value) == 4*sizeof(void*));
-
-void bind_root_mask(int32_t *storage, const char *name,
+void bind_root_mask(const void* root, int32_t *storage, const char *name,
                     const char *result_label, const char *storage_label,
                     const char *type_label, const char *data_label,
                     const char *present_label) {
-    LocalObject object(kinoko_sqplus_root_object());
+    LocalObject object(root);
     const auto result = kinoko_script_bind_root_value(object.data(), storage, name, 0);
     const auto value = ObjectView(object.data()).value();
     kinoko_trace_i32(result_label, result);
@@ -110,39 +99,32 @@ void bind_root_mask(int32_t *storage, const char *name,
 
 int32_t kinoko_register_root_bindings() {
     kinoko_trace("473010:enter");
-    kinoko_script_initialize_root();
-    kinoko_act_vm = current_vm();
-    RootTableStorage root{};
-    root.vtable = kinoko_sqrat_object_vtable();
-    root.vm = current_vm();
-    root.owns_value = 1;
-    sq_resetobject(&root.value);
-    root.vtable = kinoko_sqrat_root_vtable();
-    sq_pushroottable(current_vm());
-    sq_getstackobj(current_vm(), -1, &root.value);
-    sq_addref(root.vm, &root.value);
-    sq_pop(current_vm(), 1);
-    kinoko_register_global_methods(&root);
+    auto* script_root = kinoko_script_initialize_root();
+    auto* vm = current_vm();
+    if (!script_root || !vm) return 0;
+    kinoko_act_vm = vm;
+    kinoko::act::ScriptRoot root(vm);
+    if (!root) return 0;
+    kinoko_register_global_methods(root.get());
 
-    bind_root_mask(&kinoko_game_masks.update, "updateMask",
+    bind_root_mask(script_root, &kinoko_game_masks.update, "updateMask",
         "473010:update-bind-result", "473010:update-storage",
         "473010:update-object-type", "473010:update-object-data",
         "473010:update-present");
-    bind_root_mask(&kinoko_game_masks.render, "renderMask",
+    bind_root_mask(script_root, &kinoko_game_masks.render, "renderMask",
         "473010:render-bind-result", "473010:render-storage",
         "473010:render-object-type", "473010:render-object-data",
         "473010:render-present");
     for (const auto &constant : constants) {
-        LocalObject object(kinoko_sqplus_root_object());
+        LocalObject object(script_root);
         kinoko_script_bind_root_integer(object.data(), constant.value, constant.name);
     }
     kinoko_actor_register_script_class();
     kinoko_register_input_class();
     kinoko_register_camera_binding();
     kinoko_register_map_binding();
-    kinoko_script_load_file(const_cast<char *>("data/script/class_def.nut"),
-                            kinoko_script_root());
-    return sq_release(root.vm, &root.value);
+    kinoko_script_load_file("data/script/class_def.nut", script_root);
+    return 1;
 }
 } // namespace
 extern "C" int32_t kinoko_register_root_bindings_entry(void) { return kinoko_register_root_bindings(); }

@@ -101,7 +101,9 @@ void construct_input_class(ClassBindingStorage& state) {
 extern "C" int32_t kinoko_register_input_class(void) {
     ObjectStorage root{}, temporary{};
     ClassBindingStorage state{};
-    kinoko_sqplus_object_copy_construct(&root, kinoko_sqplus_root_object());
+    const auto* source = kinoko_sqplus_root_object();
+    if (!source) return 0;
+    kinoko_sqplus_object_copy_construct(&root, source);
     construct_input_class(state);
     {
         StackTop stack(state.vm);

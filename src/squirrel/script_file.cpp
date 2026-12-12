@@ -34,15 +34,11 @@ const void* kinoko_squirrel_object_vtable(void);
 
 namespace {
 using namespace kinoko::script;
-inline SQVM*& bytecode_vm_slot = kinoko_act_vm;
-inline SQVM*& primary_vm_slot = kinoko_primary_vm;
-inline char& compiled_assets_slot = kinoko_packed_assets;
-inline auto& script_root_slot = kinoko_script_root_storage;
 // Separate VM slots are intentional: compiled LocalScript bytecode uses the
 // Sqrat VM captured at root registration; plain scripts use SqPlus's VM.
-SQVM* bytecode_vm() { return bytecode_vm_slot; }
-HSQUIRRELVM primary_vm() { return reinterpret_cast<HSQUIRRELVM>(primary_vm_slot); }
-bool compiled_assets() { return compiled_assets_slot != 0; }
+SQVM* bytecode_vm() { return kinoko_act_vm; }
+HSQUIRRELVM primary_vm() { return kinoko_primary_vm; }
+bool compiled_assets() { return kinoko_packed_assets != 0; }
 
 SQRESULT invoke(HSQUIRRELVM vm, SQInteger count, SQBool result, SQBool errors) {
     return kinoko_sq_call(vm, count, result, errors);
@@ -100,17 +96,18 @@ void execute_bytecode(SQVM* vm, unsigned char* bytes, size_t size,
 
 extern "C" void* kinoko_script_initialize_root() noexcept(false) {
     kinoko_trace("402aa0:begin");
-    kinoko_sqplus_select_vm(nullptr);
+    if (!kinoko_sqplus_select_vm(nullptr)) return nullptr;
     kinoko_trace("402aa0:after-debug");
     kinoko_trace("402aa0:before-4a8cc0");
     auto source = kinoko_sqplus_root_object();
     kinoko_trace_i32("402aa0:source", diagnostic_address(source));
     kinoko_trace("402aa0:after-4a8cc0");
+    if (!source) return nullptr;
     auto result = kinoko_sqplus_object_assign(kinoko_script_root(), source);
     kinoko_trace("402aa0:done");
     return result;
 }
-extern "C" void* kinoko_script_root() { return script_root_slot; }
+extern "C" void* kinoko_script_root() { return kinoko_script_root_storage; }
 extern "C" int32_t kinoko_script_assets_packed() { return compiled_assets() ? 1 : 0; }
 extern "C" int32_t kinoko_script_close_vm() {
     // 402AC0 CALL 4A8C50; 402AC5 JMP 4A8C50: two calls in the original.
@@ -183,7 +180,9 @@ extern "C" int32_t kinoko_script_compile_file_argument(const char* path, const v
 extern "C" int32_t kinoko_script_show_call_stack() noexcept(false) {
     kinoko_trace("402af0:entry");
     auto vm = primary_vm();
-    const auto root = ObjectView(kinoko_sqplus_root_object()).value();
+    const auto* source = kinoko_sqplus_root_object();
+    if (!vm || !source) return 0;
+    const auto root = ObjectView(source).value();
     Reference files(vm, upstream::sqplus_get_value(vm, root, "debug_call_stack_file"));
     Reference names(vm, upstream::sqplus_get_value(vm, root, "debug_call_stack_name"));
     Reference lines(vm, upstream::sqplus_get_value(vm, root, "debug_call_stack_line"));

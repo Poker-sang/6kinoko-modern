@@ -112,17 +112,9 @@ KinokoIntegerMap* kinoko_sound_lookup = NULL;
 
 int32_t kinoko_sound_lookup_count = 0;
 
-char kinoko_skip_vm_owner_reset = 0;
-
-void* kinoko_newest_shared_state = 0;
-
 #pragma data_seg(".g644")
 alignas(4096) struct SQVM *kinoko_primary_vm = NULL;
 #pragma data_seg()
-
-void* kinoko_cached_root_slot = 0;
-
-int32_t kinoko_vm_thread_wrapper[sizeof(KinokoOwnedObjectWords)/sizeof(int32_t)] = { 0, 0, 0 };
 
 struct SQVM* kinoko_act_vm = 0;
 
@@ -342,7 +334,7 @@ static int32_t kinoko_bind_root_integer(KinokoOwnedObjectWords* object, intptr_t
     if (!slot) return 0;
     auto* type = kinoko_native_binding_type(0);
     kinoko_trace_i32("root-integer:g582-before", *type);
-    kinoko_sqplus_initialize_variable(slot, value, 0, nullptr, type, sizeof(int32_t), flags);
+    if (!kinoko_sqplus_initialize_variable(slot, value, 0, nullptr, type, sizeof(int32_t), flags)) return 0;
     kinoko_trace_i32("root-integer:g582-after", *type);
     return kinoko_install_root_integer_delegate(object);
 }
@@ -356,6 +348,7 @@ int32_t kinoko_script_bind_root_integer(KinokoOwnedObjectWords* object, int32_t 
 }
 
 static SQVM *kinoko_active_vm;
+static SQVM* game_startup_vm;
 static thread_local SQVM *kinoko_explicit_vm;
 
 static SQVM* kinoko_exchange_source_receiver(SQVM* vm) {
@@ -455,21 +448,21 @@ KINOKO_NOINLINE void kinoko_trace_i32(const char *label,
     kinoko_trace(message);
 }
 
-static SQVM* kinoko_open_primary_script_vm(int32_t stack_size) {
+SQVM* kinoko_script_open_primary_vm(int32_t stack_size) {
     kinoko_sq_set_context_exchange(kinoko_exchange_source_receiver);
     auto* vm = kinoko_sq_open(stack_size);
+    if (!vm) return nullptr;
     kinoko_active_vm = vm;
     kinoko_primary_shared_state = kinoko_sq_shared_state(vm);
     return vm;
 }
 
-const KinokoSqplusVmSlots *kinoko_sqplus_vm_slots(void) {
-    static KinokoSqplusVmSlots slots = { &kinoko_skip_vm_owner_reset, &kinoko_newest_shared_state, &kinoko_primary_vm, &kinoko_cached_root_slot, kinoko_vm_thread_wrapper };
-    return &slots;
-}
-
-struct SQVM *kinoko_script_open_primary_vm(int32_t stack_size) {
-    return kinoko_open_primary_script_vm(stack_size);
+void kinoko_script_release_owned_state(SQVM* root, SQSharedState* state) {
+    if (kinoko_active_vm == root) kinoko_active_vm = nullptr;
+    if (kinoko_primary_shared_state == state) kinoko_primary_shared_state = nullptr;
+    if (game_startup_vm == root) game_startup_vm = nullptr;
+    if (kinoko_act_vm == root) kinoko_act_vm = nullptr;
+    kinoko_sq_delete_shared_state(state);
 }
 
 const void* kinoko_sqrat_object_vtable(void) { return &kinoko_sqrat_object_methods_storage; }
@@ -656,22 +649,21 @@ const KinokoGameObjects *kinoko_game_objects(void) {
     return &objects;
 }
 
-static struct SQVM *game_startup_vm;
-
 void kinoko_game_prepare_scripts(void) {
-    if (!game_startup_vm) game_startup_vm = (struct SQVM *)kinoko_primary_vm;
+    if (!game_startup_vm) game_startup_vm = kinoko_primary_vm;
     kinoko_trace_i32("469640:vm-before", (int32_t)(intptr_t)kinoko_primary_vm);
 }
 
-void kinoko_game_register_scripts(void) {
+int32_t kinoko_game_register_scripts(void) {
     kinoko_trace("469640:sqrat-begin");
     kinoko_trace("469640:before-473010");
-    kinoko_register_root_bindings_entry();
+    const auto registered = kinoko_register_root_bindings_entry();
     kinoko_trace("469640:after-473010");
-    if (kinoko_primary_vm) game_startup_vm = (struct SQVM *)kinoko_primary_vm;
-    else if (game_startup_vm) kinoko_primary_vm = (struct SQVM *)game_startup_vm;
+    if (registered && kinoko_primary_vm) game_startup_vm = kinoko_primary_vm;
+    else if (!kinoko_primary_vm && game_startup_vm) kinoko_primary_vm = game_startup_vm;
     kinoko_trace_i32("469640:vm-after-sqrat", (int32_t)(intptr_t)kinoko_primary_vm);
     kinoko_trace("469640:sqrat-done");
+    return registered;
 }
 
 int32_t kinoko_game_initialize_input(KinokoInputManager *input) {

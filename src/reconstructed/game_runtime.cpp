@@ -41,7 +41,7 @@ extern "C" int32_t kinoko_game_initialize(void) {
     kinoko_trace("469640:audio-begin");
     kinoko_audio_initialize_playback();
     kinoko_trace("469640:audio-done");
-    kinoko_game_register_scripts();
+    if (!kinoko_game_register_scripts()) return 0;
     kinoko_trace("469640:alloc-begin");
     kinoko_game_initialize_input(objects.input);
     kinoko_trace("469640:alloc-done");

@@ -23,7 +23,7 @@ typedef struct KinokoRuntimeBootSymbols {
 const KinokoRuntimeBootSymbols *kinoko_runtime_boot_symbols(void);
 int32_t kinoko_runtime_initialize_objects(const KinokoRuntimeBootSymbols *symbols);
 void kinoko_game_prepare_scripts(void);
-void kinoko_game_register_scripts(void);
+int32_t kinoko_game_register_scripts(void);
 int32_t kinoko_game_initialize_input(KinokoInputManager *input);
 int32_t kinoko_game_update_input(KinokoInputManager *input);
 int32_t kinoko_game_load_boot_script(void);

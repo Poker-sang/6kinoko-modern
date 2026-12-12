@@ -157,7 +157,9 @@ int32_t kinoko_call_camera_update(SQVM *vm) {
 int32_t register_camera_binding_impl() {
     ObjectStorage root{};
     ClassState state{};
-    kinoko_sqplus_object_copy_construct(&root, kinoko_sqplus_root_object());
+    const auto* source = kinoko_sqplus_root_object();
+    if (!source) return 0;
+    kinoko_sqplus_object_copy_construct(&root, source);
     construct(state, "Camera", kinoko_camera_binding_type());
     kinoko_sqplus_object_assign(kinoko_camera_map_script_symbols()->camera_class, &state.klass);
     {

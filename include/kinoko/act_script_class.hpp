@@ -4,6 +4,23 @@
 #include "kinoko/squirrel_pair.hpp"
 
 namespace kinoko::act {
+// A local Sqrat wrapper owns one root reference for the duration of a call.
+class ScriptRoot final {
+public:
+    explicit ScriptRoot(SQVM* vm) { kinoko_sqrat_root_construct(&object_, vm); }
+    ScriptRoot(const ScriptRoot&) = delete;
+    ScriptRoot& operator=(const ScriptRoot&) = delete;
+    ~ScriptRoot() {
+        if (object_.vm) kinoko_sqrat_object_release(&object_);
+    }
+
+    explicit operator bool() const noexcept { return object_.vm && object_.value[0] == OT_TABLE; }
+    LayerObjectRecord* get() noexcept { return &object_; }
+
+private:
+    LayerObjectRecord object_{};
+};
+
 // Both lookup and creation acquire an external reference. A new class also
 // stays on the VM stack while its members are installed, before publication.
 class RootClass final {

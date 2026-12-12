@@ -15,7 +15,8 @@ int32_t bind_variable(void* object, int32_t* instance_type, intptr_t offset,
     // type/short payload is an invalid binding, not permission to corrupt it.
     if (!payload) return 0;
     Variable info{};
-    kinoko_sqplus_initialize_variable(&info, offset, category, instance_type, kinoko_native_binding_type(category), size, flags);
+    if (!kinoko_sqplus_initialize_variable(&info, offset, category, instance_type,
+        kinoko_native_binding_type(category), size, flags)) return 0;
     store(payload, info);
     return kinoko_sqplus_install_variable_handlers(object);
 }
@@ -84,10 +85,12 @@ extern "C" void * kinoko_sqplus_create_variable(void * object, const char * name
 }
 
 extern "C" void* kinoko_sqplus_initialize_variable(void* output, intptr_t offset, int32_t category, void* instance_type, void* value_type, int32_t size, int32_t flags) {
+    if (!output || !current_vm()) return nullptr;
+    const auto* root = kinoko_sqplus_root_object();
+    if (!root) return nullptr;
     const Variable info{offset, category, instance_type, value_type,
         static_cast<uint16_t>(size), static_cast<uint16_t>(flags)};
-    upstream::sqplus_variable_metadata(current_vm(),
-        ObjectView(kinoko_sqplus_root_object()).value(), info, output);
+    upstream::sqplus_variable_metadata(current_vm(), ObjectView(root).value(), info, output);
     return output;
 }
 

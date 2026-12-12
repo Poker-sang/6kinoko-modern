@@ -13,38 +13,59 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <list>
+#include <forward_list>
+#include <new>
 
+extern "C" { extern SQVM* kinoko_primary_vm; }
 namespace {
-// Host-owned slots preserve publication and release order.
-const KinokoSqplusVmSlots& host_slots() { return *kinoko_sqplus_vm_slots(); }
-HSQUIRRELVM current_vm() noexcept { return reinterpret_cast<HSQUIRRELVM>(*host_slots().current_vm); }
-// Actual standard-list values own the deferred VM state identities. g643
-// publishes only the newest identity token; no legacy next-pointer node exists.
-std::list<SQSharedState*>& owned_states() {
-    static std::list<SQSharedState*> values;
+kinoko::script::ObjectStorage cached_root{};
+kinoko::script::ObjectStorage thread_wrapper{};
+
+struct OwnedState {
+    SQVM* root;
+    SQSharedState* shared;
+};
+std::forward_list<OwnedState>& owned_states() {
+    static std::forward_list<OwnedState> values;
     return values;
 }
 
+SQVM* open_owned_vm() {
+    auto& states = owned_states();
+    static const int registered = std::atexit(kinoko_sq_release_owned_states);
+    if (registered != 0) return nullptr;
+    // The host publishes a fallback VM during open. Secure its cleanup
+    // record before that call.
+    try {
+        states.emplace_front();
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+    auto* vm = kinoko_script_open_primary_vm(1024);
+    if (!vm) {
+        states.pop_front();
+        return nullptr;
+    }
+    states.front() = {vm, kinoko_sq_shared_state(vm)};
+    return vm;
+}
 }
 extern "C" void kinoko_sq_release_owned_states(void) {
-    // Original CRT exit handler 4D4B30 and node destructor 4A8D60.
-    // Ordinary 4A8C50 only releases wrappers; it must not destroy these VMs.
-    std::list<SQSharedState*> pending;
-    pending.splice(pending.end(),owned_states());
-    *host_slots().newest_shared_state = 0;
-    for(const auto state:pending) kinoko_sq_delete_shared_state(state);
+    // A selected child can share an owned state. Leave unrelated borrowed
+    // machines and their wrappers alone.
+    std::forward_list<OwnedState> pending;
+    pending.splice_after(pending.before_begin(), owned_states());
+    for (const auto& state : pending) {
+        if (kinoko_sq_shared_state(kinoko_primary_vm) == state.shared)
+            kinoko_sqplus_release_vm_wrappers();
+        kinoko_script_release_owned_state(state.root, state.shared);
+    }
 }
 extern "C" int32_t kinoko_sqplus_release_vm_wrappers(void) {
-    const auto& slots = host_slots();
-    // Release the cached root while its outgoing VM is still current.
-    if (auto* root = *slots.cached_root) {
-        kinoko_sqplus_object_destroy(root);
-        std::free(root);
-        *slots.cached_root = nullptr;
-    }
-    if (!*slots.skip_owner_reset) kinoko_sqplus_object_reset(slots.thread_wrapper);
-    *slots.current_vm = nullptr;
+    // Both external references belong to the outgoing VM.
+    if (cached_root.value._type == OT_TABLE) kinoko_sqplus_object_destroy(&cached_root);
+    kinoko_sqplus_object_reset(&thread_wrapper);
+    kinoko_primary_vm = nullptr;
     return 0;
 }
 extern "C" void kinoko_sqplus_print(SQVM*, const char* format, ...) {
@@ -55,35 +76,25 @@ extern "C" void kinoko_sqplus_print(SQVM*, const char* format, ...) {
     va_end(arguments);
     std::puts(message);
 }
-extern "C" void * kinoko_sqplus_root_object(void) {
-    if (*host_slots().cached_root != 0) return *host_slots().cached_root;
-    auto* vm = current_vm();
-    if (!vm) return 0;
+extern "C" void* kinoko_sqplus_root_object(void) {
+    auto* vm = kinoko_primary_vm;
+    if (!vm) return nullptr;
+    if (cached_root.value._type == OT_TABLE) return &cached_root;
+    kinoko_sqplus_object_initialize(&cached_root);
+    kinoko::script::StackTop stack(vm);
     sq_pushroottable(vm);
-    auto* storage = std::malloc(sizeof(kinoko::script::ObjectStorage));
-    if (storage) kinoko_sqplus_object_initialize(storage);
-    *host_slots().cached_root = storage;
-    kinoko_sqplus_object_capture(storage, -1);
-    sq_pop(vm, 1);
-    return *host_slots().cached_root;
+    if (kinoko_sqplus_object_capture(&cached_root, -1) != OT_TABLE) {
+        kinoko_sqplus_object_destroy(&cached_root);
+        return nullptr;
+    }
+    return &cached_root;
 }
-extern "C" int32_t kinoko_sqplus_select_vm(struct SQVM * requested_vm) {
-    auto* current = requested_vm;
-    if (requested_vm && current_vm() == requested_vm) return 1;
+extern "C" int32_t kinoko_sqplus_select_vm(SQVM* current) {
+    if (current && kinoko_primary_vm == current) return 1;
     kinoko_sqplus_release_vm_wrappers();
-    if (!requested_vm) {
-        current = kinoko_script_open_primary_vm(1024);
-        if (current == 0) return 0;
-        try {
-            auto& values=owned_states();
-            values.push_front(kinoko_sq_shared_state(current));
-            static const int registered=std::atexit(kinoko_sq_release_owned_states);
-            (void)registered;
-            *host_slots().newest_shared_state = &values.front();
-        } catch(...) {
-            kinoko_sq_delete_shared_state(kinoko_sq_shared_state(current));
-            return 0;
-        }
+    if (!current) {
+        current = open_owned_vm();
+        if (!current) return 0;
         sq_setprintfunc(current, kinoko_sqplus_print);
         sq_pushroottable(current);
         sqstd_register_iolib(current);
@@ -93,8 +104,7 @@ extern "C" int32_t kinoko_sqplus_select_vm(struct SQVM * requested_vm) {
         sqstd_seterrorhandlers(current);
         kinoko_sq_pop(current, 1);
     }
-    *host_slots().skip_owner_reset = 0;
-    *host_slots().current_vm = current;
-    const int32_t owner_result = (int32_t)(intptr_t)(kinoko_sqplus_object_assign_thread(host_slots().thread_wrapper, current));
-    return (owner_result & -256) | 1;
+    kinoko_primary_vm = current;
+    kinoko_sqplus_object_assign_thread(&thread_wrapper, current);
+    return 1;
 }

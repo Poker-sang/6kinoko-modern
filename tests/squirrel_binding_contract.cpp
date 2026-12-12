@@ -15,6 +15,7 @@ using namespace kinoko::script::binding;
 
 namespace {
 ObjectStorage root_storage{};
+bool root_available = true;
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -31,7 +32,7 @@ void kinoko_trace(const char*) {}
 void kinoko_trace_i32(const char*, int32_t) {}
 void kinoko_trace_squirrel_name(const char*, int32_t) {}
 void kinoko_host_free_allocation(int32_t* p) { std::free(p); }
-void * kinoko_sqplus_root_object(void) { return (void *)(intptr_t)(address(&root_storage)); }
+void* kinoko_sqplus_root_object(void) { return root_available ? &root_storage : nullptr; }
 int32_t  kinoko_sqplus_select_vm(struct SQVM * vm) { kinoko_primary_vm = vm; return 1; }
 int32_t* kinoko_native_binding_type(int32_t category) {
     return category == -1 ? kinoko_sqplus_game_type(0,
@@ -312,6 +313,10 @@ void instance_contract(HSQUIRRELVM vm) {
     kinoko_sqplus_bind_integer(klass.data(), type, offsetof(Native, value), "value", 0);
     kinoko_sqplus_bind_float(klass.data(), type, offsetof(Native, x), "x", 0);
     kinoko_sqplus_bind_boolean(klass.data(), type, offsetof(Native, enabled), "enabled", 0);
+    root_available = false;
+    require(!kinoko_sqplus_bind_integer(klass.data(), type, offsetof(Native, guard), "value", 0),
+            "a missing root rejects a replacement binding");
+    root_available = true;
     Native native;
     make_instance(vm, klass, instance, &native); publish(vm, "propertyActor", instance);
     run_script(vm, R"nut(

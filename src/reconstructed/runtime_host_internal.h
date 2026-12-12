@@ -680,15 +680,7 @@ extern KinokoIntegerMap* kinoko_sound_lookup;
 
 extern int32_t kinoko_sound_lookup_count;
 
-extern char kinoko_skip_vm_owner_reset;
-
-extern void* kinoko_newest_shared_state;
-
 alignas(4096) extern struct SQVM *kinoko_primary_vm;
-
-extern void* kinoko_cached_root_slot;
-
-extern int32_t kinoko_vm_thread_wrapper[sizeof(KinokoOwnedObjectWords)/sizeof(int32_t)];
 
 extern struct SQVM* kinoko_act_vm;
 
