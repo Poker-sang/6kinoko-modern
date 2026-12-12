@@ -337,7 +337,7 @@ extern "C" void * kinoko_sqplus_object_get_delegate(void * object, void * output
     destination.write(upstream::sqplus_get_delegate(current_vm(), ObjectView(object).value()));
     return output;
 }
-extern "C" void * kinoko_sqplus_object_get_value(void * object, void * output, const char* key) {
+extern "C" void* kinoko_sqplus_object_get_value(const void* object, void* output, const char* key) {
     ObjectView destination(output);
     destination.initialize(kinoko_squirrel_object_vtable());
     destination.write(upstream::sqplus_get_value(current_vm(), ObjectView(object).value(), key));

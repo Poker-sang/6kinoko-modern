@@ -30,11 +30,10 @@ extern "C" KinokoMapManager *kinoko_map_manager_construct(KinokoMapManager *stor
     // 46F4C0 initializes owners only; query results/dimensions survive clear.
     kinoko_sqplus_object_initialize(storage);
     manager.set(&ManagerRecord::player, static_cast<KinokoActRuntime *>(nullptr));
-    kinoko_map_containers_construct(storage);
-    if (!manager.get(&ManagerRecord::containers)) return nullptr;
     manager.set(&ManagerRecord::source_act, static_cast<KinokoActDocument *>(nullptr));
     manager.set(&ManagerRecord::source_holder, static_cast<KinokoActSourceHolder *>(nullptr));
-    return storage;
+    kinoko_map_containers_construct(storage);
+    return manager.get(&ManagerRecord::containers) ? storage : nullptr;
 }
 extern "C" void kinoko_map_manager_clear(KinokoMapManager *storage) {
     if (!storage) return;

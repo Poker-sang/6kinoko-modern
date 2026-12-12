@@ -8,19 +8,6 @@
 #include <new>
 #include <vector>
 
-namespace {
-uint32_t checked_placement_count(KinokoActLayout *layout) {
-    const auto range = kinoko::map::LayoutView(layout).get(&kinoko::map::LayoutRecord::placements);
-    const auto begin = reinterpret_cast<uintptr_t>(range.begin);
-    const auto end = reinterpret_cast<uintptr_t>(range.end);
-    constexpr auto element_bytes = sizeof(kinoko::map::Placement);
-    if (end < begin || (end-begin)%element_bytes || (!begin && end) ||
-        (end-begin)/element_bytes > 0x10000)
-        throw std::bad_alloc();
-    return static_cast<uint32_t>((end-begin)/element_bytes);
-}
-}
-
 extern "C" int32_t __fastcall kinoko_method_map_set_layer(
     KinokoActLayout* layout, void*, KinokoActLayer* layer) {
     constexpr int32_t fail = static_cast<int32_t>(0x80004005u);
@@ -47,10 +34,11 @@ extern "C" int32_t __fastcall kinoko_method_map_set_layer(
         chip_range.end = chip_range.begin;
         map.set(&LayoutRecord::chip_references, chip_range);
         if (!map.get(&LayoutRecord::cached_chip_resource)) return 0;
-        const auto count = checked_placement_count(layout);
+        const auto placements = map.get(&LayoutRecord::placements);
+        const auto count = checked_placement_count(placements);
+        if (!count || *count > 0x10000) return fail;
         const auto data = kinoko::act::chip_resource(resource).data.get();
-        if (!data && count) return fail;
-        auto records = kinoko::map::LayoutView(layout).get(&kinoko::map::LayoutRecord::placements).begin;
+        if (!data && *count) return fail;
         std::vector<const ChipDefinition*> chip_refs;
         std::vector<kinoko_mcd_texture*> texture_refs;
         // 434380 clears only the chip-reference vector; texture refs append.
@@ -60,9 +48,12 @@ extern "C" int32_t __fastcall kinoko_method_map_set_layer(
         if (end < begin || (end-begin)%texture_pointer_bytes ||
             (end-begin)/texture_pointer_bytes > 0x10000 || (!begin && end)) return fail;
         if (end != begin) texture_refs.assign(textures.begin, textures.end);
-        for (uint32_t i=0; i<count; ++i) {
-            auto chip = kinoko_mcd_find_chip(data, static_cast<uint32_t>(records[i].chip_id));
-            auto texture = chip ? kinoko_mcd_find_texture(data, kinoko::memory::load<uint32_t>(chip->bytes+4)) : nullptr;
+        chip_refs.reserve(*count);
+        texture_refs.reserve(texture_refs.size() + *count);
+        for (int32_t i = 0; i < *count; ++i) {
+            const auto id = PlacementView(placements.begin + i).get(&Placement::chip_id);
+            auto* chip = kinoko_mcd_find_chip(data, id);
+            auto* texture = chip ? kinoko_mcd_find_texture(data, ChipView(chip->bytes).get(&ChipDefinition::texture_id)) : nullptr;
             chip_refs.push_back(chip ? reinterpret_cast<const ChipDefinition*>(chip->bytes) : nullptr);
             texture_refs.push_back(texture);
         }

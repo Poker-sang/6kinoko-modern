@@ -45,7 +45,7 @@ int32_t  kinoko_sqplus_object_get_userdata(void * object, const char * key, void
 int32_t  kinoko_sqplus_object_raw_get_userdata(void * object, const char* key, void** output, void * tag_output);
 int32_t  kinoko_sqplus_object_exists(void * object, const char* key);
 void * kinoko_sqplus_object_get_delegate(void * object, void * output);
-void * kinoko_sqplus_object_get_value(void * object, void * output, const char* key);
+void* kinoko_sqplus_object_get_value(const void* object, void* output, const char* key);
 void * kinoko_sqplus_object_new_instance(void * object, const void * klass);
 void * kinoko_sqplus_object_new_table(void * object);
 void * kinoko_sqplus_object_new_array(void * object, int32_t size);

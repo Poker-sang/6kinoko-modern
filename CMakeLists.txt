@@ -893,12 +893,20 @@ target_include_directories(kinoko_map_loading_contract PRIVATE include "${KINOKO
 target_compile_options(kinoko_map_loading_contract PRIVATE /O2 /EHsc-)
 add_test(NAME map_loading_contract COMMAND kinoko_map_loading_contract)
 
-add_executable(kinoko_map_manager_contract tests/map_manager_contract.cpp
+add_executable(kinoko_map_manager_contract tests/map_manager_contract.cpp tests/allocation_failure.cpp
     src/reconstructed/map_manager.cpp src/reconstructed/map_copy.cpp
     src/reconstructed/map_containers.cpp)
 target_include_directories(kinoko_map_manager_contract PRIVATE include)
 target_compile_options(kinoko_map_manager_contract PRIVATE /O2 /fp:strict)
 add_test(NAME map_manager_contract COMMAND kinoko_map_manager_contract)
+
+add_executable(kinoko_map_activation_contract tests/map_activation_contract.cpp tests/allocation_failure.cpp
+    src/reconstructed/map_activation.cpp src/reconstructed/map_containers.cpp)
+target_include_directories(kinoko_map_activation_contract PRIVATE include
+    "${KINOKO_SQUIRREL2_ROOT}/include" "${KINOKO_SQUIRREL2_ROOT}/squirrel")
+target_link_libraries(kinoko_map_activation_contract PRIVATE kinoko_squirrel_cpp_vm)
+target_link_options(kinoko_map_activation_contract PRIVATE /OPT:REF /OPT:ICF)
+add_test(NAME map_activation_contract COMMAND kinoko_map_activation_contract)
 
 add_executable(kinoko_actor_state_contract tests/actor_state_contract.cpp src/squirrel/actor_state.cpp)
 target_include_directories(kinoko_actor_state_contract PRIVATE include)
@@ -928,7 +936,7 @@ add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 kinoko_add_compatibility_contracts(
     script_callback_status string_atlas input_device act_key_clone act_association map_chip_cache collision_support
     pat_animation audio_runtime act_callback_ownership squirrel_source_vm game_script sqrat_object
-    act_document_optimized act_resource_pass stage_owner
+    act_document_optimized act_resource_pass stage_owner map_manager map_activation
 )
 # This Windows-only fixture runs in PowerShell, without a corresponding binary.
 set_tests_properties(replay_session_contract PROPERTIES LABELS compatibility)
@@ -945,7 +953,7 @@ set(KINOKO_TOOL_TARGETS
     kinoko_bitmap_contract
     kinoko_string_atlas_contract
     kinoko_actor_state_contract kinoko_actor_initialization_contract
-    kinoko_map_manager_contract
+    kinoko_map_manager_contract kinoko_map_activation_contract
     kinoko_scene_operations_contract
     kinoko_game_script_contract
     kinoko_game_lifecycle_contract

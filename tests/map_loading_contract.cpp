@@ -64,7 +64,7 @@ int32_t kinoko_sqplus_object_raw_set_name(void *,const char *key,const void *) {
 void *kinoko_sqplus_object_new_array(void *p,int32_t) {return p;}
 SQVM *kinoko_sqplus_object_append(void *,const void *) {return vm;}
 int32_t kinoko_sqplus_object_reverse(void *) {return 1;}
-void *kinoko_sqplus_object_get_value(void *,void *p,const char *) {return p;}
+void* kinoko_sqplus_object_get_value(const void*, void* output, const char*) { return output; }
 }
 namespace kinoko::script::upstream {
 HSQOBJECT sqplus_create_instance(HSQUIRRELVM,HSQOBJECT) {

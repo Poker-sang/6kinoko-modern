@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 struct kinoko_mcd_data;
 struct kinoko_mcd_texture;
@@ -141,16 +142,23 @@ static_assert(offsetof(LayerRecord,position_x)==offsetof(act::LayerStorageRecord
 static_assert(offsetof(ChipSpriteCache,definition)==sizeof(render::QuadRecord));
 static_assert(offsetof(LayoutRecord,layer_type)==sizeof(void*)+sizeof(render::QuadRecord));
 
+inline std::optional<int32_t> checked_placement_count(const PlacementBuffer& span) {
+    // Some borrowed buffers are byte records, not C++ arrays of Placement.
+    const auto begin = reinterpret_cast<uintptr_t>(span.begin);
+    const auto end = reinterpret_cast<uintptr_t>(span.end);
+    if ((!begin && end) || end < begin) return std::nullopt;
+    const auto bytes = end - begin;
+    if (bytes % sizeof(Placement) || bytes / sizeof(Placement) > INT32_MAX) return std::nullopt;
+    return static_cast<int32_t>(bytes / sizeof(Placement));
+}
 inline int32_t placement_count(KinokoActLayout *layout) {
     if (!layout) return 0;
-    const auto span = LayoutView(layout).get(&LayoutRecord::placements);
-    // Keep the x86 byte-distance contract, including borrowed C fixtures.
-    const uintptr_t bytes = reinterpret_cast<uintptr_t>(span.end) - reinterpret_cast<uintptr_t>(span.begin);
-    return static_cast<int32_t>(static_cast<intptr_t>(bytes) / static_cast<intptr_t>(sizeof(Placement)));
+    return checked_placement_count(LayoutView(layout).get(&LayoutRecord::placements)).value_or(0);
 }
 inline Placement *placement_at(KinokoActLayout *layout, int32_t index) {
-    if (index < 0 || index >= placement_count(layout)) return nullptr;
-    auto *begin = LayoutView(layout).get(&LayoutRecord::placements).begin;
-    return reinterpret_cast<Placement *>(reinterpret_cast<unsigned char *>(begin) + index * sizeof(Placement));
+    if (!layout || index < 0) return nullptr;
+    const auto span = LayoutView(layout).get(&LayoutRecord::placements);
+    if (index >= checked_placement_count(span).value_or(0)) return nullptr;
+    return reinterpret_cast<Placement *>(reinterpret_cast<unsigned char *>(span.begin) + index * sizeof(Placement));
 }
 }

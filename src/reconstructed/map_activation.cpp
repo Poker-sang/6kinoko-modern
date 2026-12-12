@@ -1,4 +1,3 @@
-#include "kinoko/runtime_util.hpp"
 #include "kinoko/map_activation.h"
 #include "kinoko/map_layout_records.hpp"
 #include "kinoko/map_render.h"
@@ -7,6 +6,7 @@
 #include "kinoko/diagnostics.h"
 #include "kinoko/squirrel_host_object.hpp"
 #include "kinoko/squirrel_host_compat.h"
+#include "kinoko/squirrel_local_object.hpp"
 #include "kinoko/squirrel_source_runtime.h"
 #include <cstdio>
 
@@ -16,23 +16,6 @@ namespace {
 using namespace kinoko::map;
 using kinoko::memory::load;
 using kinoko::script::ObjectStorage;
-
-// Lookup captures one external SqPlus reference. Keep its lifetime identical
-// to the original local SquirrelObject; never overlay an SQObjectPtr here.
-class InitCallback final {
-    ObjectStorage object_{};
-public:
-    InitCallback(const KinokoSquirrelObject *environment, const char *name) {
-        kinoko_sqplus_object_get_value((void *)(environment), (void *)(&object_), name);
-    }
-    ~InitCallback() { (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(&object_))); }
-    InitCallback(const InitCallback&) = delete;
-    InitCallback& operator=(const InitCallback&) = delete;
-    bool is_closure() const { return object_.value._type == OT_CLOSURE; }
-    const KinokoSquirrelObject *borrow() const {
-        return reinterpret_cast<const KinokoSquirrelObject *>(&object_);
-    }
-};
 
 // 46EE20: callback, receiver, five integer arguments, then restore stack.
 int32_t invoke_event(SQVM *vm, HSQOBJECT callback, HSQOBJECT environment,
@@ -53,19 +36,22 @@ int32_t invoke_event(SQVM *vm, HSQOBJECT callback, HSQOBJECT environment,
 // iteration; callbacks may replace its storage. No record is used after a call.
 extern "C" int32_t kinoko_map_create_actors(KinokoActorManager *manager,
     KinokoActLayout *layout, const KinokoSquirrelObject *environment) {
-    if (!layout || !LayoutView(layout).get(&LayoutRecord::owning_layer)) return 0;
+    if (!environment || !layout || !LayoutView(layout).get(&LayoutRecord::owning_layer)) return 0;
     const int32_t count = placement_count(layout);
     int32_t created = 0;
     kinoko_trace_i32("actor:map-records", count);
     for (int32_t index = 0; index < count; ++index) {
-        const PlacementView record(placement_at(layout, index));
-        const auto id = record.get(&Placement::chip_id);
+        auto* current = placement_at(layout, index);
+        if (!current) break;
+        const auto record = PlacementView(current).load();
+        const auto id = record.chip_id;
         char name[256];
         std::snprintf(name, sizeof(name), "Init%04x", static_cast<unsigned int>(id));
-        InitCallback callback(environment, name);
-        if (!callback.is_closure()) continue;
-        float x = static_cast<float>(record.get(&Placement::left));
-        float y = static_cast<float>(record.get(&Placement::top));
+        kinoko::script::LocalObject callback;
+        kinoko_sqplus_object_get_value(environment, callback.data(), name);
+        if (callback.data()->type != OT_CLOSURE) continue;
+        float x = static_cast<float>(record.left);
+        float y = static_cast<float>(record.top);
         const unsigned char *initialization_data = nullptr;
         auto *chip = kinoko_mcd_find_chip(kinoko_map_layer_chip_data(layout), id);
         if (chip) {
@@ -77,7 +63,8 @@ extern "C" int32_t kinoko_map_create_actors(KinokoActorManager *manager,
                 ((definition.get(&ChipDefinition::flags) & 0x10000u) ? 0.5 : 1.0));
             initialization_data = chip->bytes;
         }
-        if (kinoko_actor_create_map_instance(manager, callback.borrow(), x, y,
+        const auto* borrowed = reinterpret_cast<const KinokoSquirrelObject*>(callback.data());
+        if (kinoko_actor_create_map_instance(manager, borrowed, x, y,
             static_cast<int32_t>(id), initialization_data)) ++created;
     }
     kinoko_trace_i32("actor:map-created", created);
@@ -90,16 +77,20 @@ extern "C" int32_t kinoko_map_create_events(KinokoMapManager *manager, SQVM *vm,
     const char *name, const KinokoSquirrelObject *callback,
     const KinokoSquirrelObject *environment) {
     auto *layout = kinoko_map_lookup_layout(manager, name);
+    if (!kinoko_map_append_event(manager, layout)) return -1;
+    if (!layout || !callback) return 0;
     const auto function = load<ObjectStorage>(callback).value;
+    if (function._type != OT_CLOSURE) return 0;
+    if (!vm || !environment) return -1;
     const auto receiver = load<ObjectStorage>(environment).value;
-    kinoko_map_append_event(manager, layout);
-    if (!layout || function._type != OT_CLOSURE) return 0;
     const int32_t count = placement_count(layout);
     int32_t completed = 0;
     for (int32_t index = 0; index < count; ++index) {
-        const PlacementView record(placement_at(layout, index));
-        const auto id = record.get(&Placement::chip_id);
-        const auto left = record.get(&Placement::left), top = record.get(&Placement::top);
+        auto* current = placement_at(layout, index);
+        if (!current) break;
+        const auto record = PlacementView(current).load();
+        const auto id = record.chip_id;
+        const auto left = record.left, top = record.top;
         auto *chip = kinoko_mcd_find_chip(kinoko_map_layer_chip_data(layout), id);
         // Retain R136's defined failure for malformed records; do not invent
         // bounds from the original decompiler's uninitialized temporaries.
