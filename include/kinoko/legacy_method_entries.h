@@ -3,6 +3,7 @@ struct KinokoActor;
 struct KinokoActorPool;
 struct KinokoActorManager;
 struct KinokoCamera;
+struct KinokoRenderLayer;
 #include "kinoko/file_io.h"
 #include "kinoko/act_types.h"
 struct SQVM;
@@ -101,7 +102,7 @@ int32_t __fastcall kinoko_actor_reset_method(struct KinokoActor* receiver, void*
 // function_466490
 int32_t __fastcall kinoko_method_class_type(const void* receiver, void* unused_edx);
 // function_469620
-int32_t __fastcall kinoko_method_render_layer_update(void* receiver, void* unused_edx, struct KinokoCamera* argument);
+int32_t __fastcall kinoko_method_render_layer_update(struct KinokoRenderLayer* receiver, void* unused_edx, struct KinokoCamera* argument);
 // function_46a6f0
 int32_t __fastcall kinoko_method_actor_manager_remove(struct KinokoActorPool* receiver, void* unused_edx, uint32_t handle);
 // retdec_actor_manager_vtable_push

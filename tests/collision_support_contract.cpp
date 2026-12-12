@@ -84,7 +84,7 @@ kinoko_mcd_chip* kinoko_mcd_find_chip(kinoko_mcd_data*,uint32_t id) { return id=
 KinokoActor* kinoko_actor_create_collision_proxy(KinokoActorManager*) { std::abort(); }
 int32_t kinoko_actor_reset_priority(KinokoActor*,int32_t) { std::abort(); }
 void kinoko_actor_set_collision_parent(KinokoActor*,KinokoActor* parent) { selected_parent=parent; }
-unsigned char kinoko_map_render_layer_methods_storage;
+KinokoRenderLayerMethods kinoko_map_render_layer_methods_storage{};
 }
 
 int main() {

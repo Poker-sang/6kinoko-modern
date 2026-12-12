@@ -37,7 +37,7 @@ struct ActorMethods kinoko_actor_methods_storage = {
     kinoko_actor_delete_method
 };
 
-struct ActorRenderLayerMethods kinoko_actor_render_layer_methods_storage = {
+KinokoRenderLayerMethods kinoko_actor_render_layer_methods_storage = {
     kinoko_method_render_layer_update
 };
 
@@ -54,7 +54,7 @@ struct ActorOwnerMethods kinoko_actor_owner_methods_storage = {
     kinoko_method_actor_manager_push
 };
 
-struct MapRenderLayerMethods kinoko_map_render_layer_methods_storage = {
+KinokoRenderLayerMethods kinoko_map_render_layer_methods_storage = {
     kinoko_map_render_layer_entry
 };
 
@@ -224,10 +224,9 @@ static_assert(sizeof(QuadColorMethods) == 4 * sizeof(void*));
 static_assert(sizeof(StringLayoutMethods) == 11 * sizeof(void*));
 static_assert(sizeof(SquirrelObjectMethods) == 1 * sizeof(void*));
 static_assert(sizeof(ActorMethods) == 1 * sizeof(void*));
-static_assert(sizeof(ActorRenderLayerMethods) == 1 * sizeof(void*));
+static_assert(sizeof(KinokoRenderLayerMethods) == sizeof(void*));
 static_assert(sizeof(ActorPoolMethods) == 5 * sizeof(void*));
 static_assert(sizeof(ActorOwnerMethods) == 2 * sizeof(void*));
-static_assert(sizeof(MapRenderLayerMethods) == 1 * sizeof(void*));
 static_assert(sizeof(SqratObjectMethods) == 3 * sizeof(void*));
 static_assert(sizeof(SqratRootMethods) == 3 * sizeof(void*));
 static_assert(sizeof(ActScriptMethods) == 4 * sizeof(void*));

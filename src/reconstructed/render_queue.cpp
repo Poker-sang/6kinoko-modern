@@ -1,20 +1,12 @@
 #include "kinoko/render_queue.h"
-#include "kinoko/camera.h"
-#include "kinoko/memory_access.hpp"
-#include "kinoko/script_diagnostics.hpp"
+#include "kinoko/method_entry.hpp"
 #include <list>
-#include <stdexcept>
+#include <new>
 
 namespace {
 // 46A210 appends every borrowed layer; duplicates and insertion order matter.
-struct RenderLayer;
-using DrawLayer = int32_t (__fastcall *)(RenderLayer *,void*,KinokoCamera *);
-struct LayerMethods { DrawLayer draw; };
-struct RenderLayer { const LayerMethods *methods; };
-std::list<RenderLayer *> layers; // borrowed; queue never destroys a layer
-using kinoko::script::diagnostic_address;
-
-
+std::list<KinokoRenderLayer*> layers;
+using DrawLayer = decltype(KinokoRenderLayerMethods::update);
 }
 extern "C" void kinoko_initialize_render_queue(void) { layers.clear(); }
 extern "C" void* kinoko_render_queue_identity(void) { return &layers; }
@@ -27,14 +19,15 @@ extern "C" void* kinoko_clear_render_queue(void) {
     return &layers;
 }
 extern "C" void *kinoko_render_queue_append(KinokoRenderLayer *object) {
-    if(layers.size()==0x3ffffffeu) throw std::length_error("list<T> too long");
-    layers.push_back(reinterpret_cast<RenderLayer *>(object));
-    return &layers.back();
+    try {
+        return &layers.emplace_back(object);
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
 }
-extern "C" void kinoko_draw_render_queue(struct KinokoCamera* camera) {
-    for(auto *object:layers) {
-        if(!object) continue;
-        const auto *methods=kinoko::memory::load<const LayerMethods *>(object);
-        if(methods && methods->draw) methods->draw(object,nullptr,camera);
+extern "C" void kinoko_draw_render_queue(KinokoCamera* camera) {
+    for (auto* object : layers) {
+        if (auto draw = kinoko::method::entry<DrawLayer>(object, 0))
+            draw(object, nullptr, camera);
     }
 }

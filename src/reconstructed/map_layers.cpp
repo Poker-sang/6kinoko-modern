@@ -12,7 +12,7 @@
 #include <cstring>
 
 extern "C" {
-extern unsigned char kinoko_map_layout_methods_storage, kinoko_map_render_layer_methods_storage;
+extern unsigned char kinoko_map_layout_methods_storage;
 }
 
 using namespace kinoko::map;
@@ -45,7 +45,7 @@ extern "C" KinokoRenderLayer *kinoko_map_make_render_layer(KinokoMapManager *man
     auto *layout = kinoko_map_lookup_layout(manager, name);
     if (!layout)
         return 0;
-    // std::list preserves the returned eight-byte object's address on append.
+    // The list keeps borrowed layer addresses stable on append.
     return kinoko_map_append_render(manager, layout);
 }
 

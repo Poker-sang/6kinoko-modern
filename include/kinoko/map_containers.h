@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "kinoko/act_types.h"
-typedef struct KinokoRenderLayer KinokoRenderLayer;
+#include "kinoko/render_queue.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

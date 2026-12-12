@@ -159,16 +159,6 @@ struct ActorMethods {
 #endif
 
 #ifdef __cplusplus
-struct ActorRenderLayerMethods {
-    decltype(&kinoko_method_render_layer_update) update;
-};
-#else
-struct ActorRenderLayerMethods {
-    int32_t (__fastcall *update)(void* receiver, void* unused_edx, struct KinokoCamera* argument);
-};
-#endif
-
-#ifdef __cplusplus
 struct ActorPoolMethods {
     decltype(&kinoko_method_actor_pool_delete) destroy;
     decltype(&kinoko_method_actor_manager_top) top;
@@ -195,17 +185,6 @@ struct ActorOwnerMethods {
 struct ActorOwnerMethods {
     KinokoActorManager* (__fastcall *destroy)(KinokoActorManager* manager, void *unused, unsigned char flags);
     struct KinokoActor* (__fastcall *push)(struct KinokoActorManager* receiver, void* unused_edx);
-};
-#endif
-
-#ifdef __cplusplus
-struct MapRenderLayerMethods {
-    decltype(&kinoko_map_render_layer_entry) update;
-};
-#else
-struct MapRenderLayerMethods {
-    int32_t (__fastcall *update)(KinokoRenderLayer* layer, void *unused,
-    KinokoCamera* camera);
 };
 #endif
 
@@ -766,13 +745,13 @@ extern struct SquirrelObjectMethods kinoko_squirrel_object_methods_storage;
 
 extern struct ActorMethods kinoko_actor_methods_storage;
 
-extern struct ActorRenderLayerMethods kinoko_actor_render_layer_methods_storage;
+extern struct KinokoRenderLayerMethods kinoko_actor_render_layer_methods_storage;
 
 extern struct ActorPoolMethods kinoko_actor_pool_methods_storage;
 
 extern struct ActorOwnerMethods kinoko_actor_owner_methods_storage;
 
-extern struct MapRenderLayerMethods kinoko_map_render_layer_methods_storage;
+extern struct KinokoRenderLayerMethods kinoko_map_render_layer_methods_storage;
 
 extern struct SqratObjectMethods kinoko_sqrat_object_methods_storage;
 

@@ -83,7 +83,7 @@ extern "C" int32_t __fastcall kinoko_method_class_type(const void* receiver, voi
 }
 
 // function_469620
-extern "C" int32_t __fastcall kinoko_method_render_layer_update(void* receiver, void* /* unused_edx */,
+extern "C" int32_t __fastcall kinoko_method_render_layer_update(KinokoRenderLayer* receiver, void* /* unused_edx */,
     struct KinokoCamera* argument) {
     return kinoko_actor_render_layer_update(receiver, argument);
 }

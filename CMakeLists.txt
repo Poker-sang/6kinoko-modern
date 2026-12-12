@@ -486,6 +486,14 @@ if(MSVC)
 endif()
 add_test(NAME actor_manager_contract COMMAND kinoko_actor_manager_contract)
 
+add_executable(kinoko_scene_operations_contract tests/scene_operations_contract.cpp
+    src/reconstructed/scene_operations.cpp src/reconstructed/render_queue.cpp)
+target_include_directories(kinoko_scene_operations_contract PRIVATE include)
+if(MSVC)
+    target_compile_options(kinoko_scene_operations_contract PRIVATE /O2 /fp:strict)
+endif()
+add_test(NAME scene_operations_contract COMMAND kinoko_scene_operations_contract)
+
 add_executable(kinoko_string_atlas_contract tests/string_atlas_contract.cpp src/reconstructed/string_render.cpp)
 target_link_libraries(kinoko_string_atlas_contract PRIVATE kinoko_legacy_string)
 add_test(NAME string_atlas_contract COMMAND kinoko_string_atlas_contract)
@@ -510,7 +518,7 @@ endfunction()
 kinoko_add_compatibility_contracts(
     map_layer_binding act_layer_span act_script_text actor_pool actor_manager bitmap savedata_file bytecode_wire
     file_archive script_random runtime_services directory_search input_actions input_script
-    replay replay_runtime mod_resources mod_scripts
+    replay replay_runtime mod_resources mod_scripts scene_operations
 )
 
 if(NOT WIN32)
@@ -575,11 +583,6 @@ target_link_libraries(kinoko_game_script_contract PRIVATE kinoko_squirrel_cpp_vm
 target_link_options(kinoko_game_script_contract PRIVATE /OPT:REF /OPT:ICF)
 add_test(NAME game_script_contract COMMAND kinoko_game_script_contract)
 
-add_executable(kinoko_scene_operations_contract tests/scene_operations_contract.cpp
-    src/reconstructed/scene_operations.cpp src/reconstructed/render_queue.cpp)
-target_include_directories(kinoko_scene_operations_contract PRIVATE include)
-target_compile_options(kinoko_scene_operations_contract PRIVATE /O2 /fp:strict)
-add_test(NAME scene_operations_contract COMMAND kinoko_scene_operations_contract)
 add_test(
     NAME archive_smoke
     COMMAND kinoko_archive_smoke "${KINOKO_REFERENCE_DIR}"

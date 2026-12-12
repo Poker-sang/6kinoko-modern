@@ -1,7 +1,11 @@
-struct KinokoCamera;
 #pragma once
+#include "kinoko/compiler_compat.h"
 #include <stdint.h>
+struct KinokoCamera;
 typedef struct KinokoRenderLayer KinokoRenderLayer;
+struct KinokoRenderLayerMethods {
+    int32_t (__fastcall *update)(KinokoRenderLayer* layer, void* unused, struct KinokoCamera* camera);
+};
 #ifdef __cplusplus
 extern "C" {
 #endif
