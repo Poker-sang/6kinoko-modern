@@ -17,4 +17,7 @@ void *kinoko_actor_priority_insert_ordered(void *index, KinokoActor *actor, int3
 void *kinoko_actor_priority_erase_next(void *index, void *entry);
 #ifdef __cplusplus
 }
+namespace kinoko::actor {
+uint64_t priority_revision(void* index) noexcept;
+}
 #endif

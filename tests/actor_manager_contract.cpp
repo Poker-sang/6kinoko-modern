@@ -19,7 +19,9 @@ KinokoActorPool* available_pool = nullptr;
 int map_attempts = 0, pool_attempts = 0, cleanup_registrations = 0, layer_publications = 0;
 std::array<ActorRecord,6> actors{};
 std::vector<int> steps,motions,renders,retired,phases;
-bool mutate=false, observe_retirement=false, insert_during_clear=false, clear_during_tick=false;
+bool mutate=false, observe_retirement=false, clear_during_tick=false;
+enum class RetirementAction { none, append, grow, reorder, reset, drain_owners };
+RetirementAction retirement_action = RetirementAction::none;
 std::vector<int> retirement_counts;
 bool initialize_ok=true;
 uint32_t next_handle=1;
@@ -42,9 +44,25 @@ int32_t __fastcall retire_pool(KinokoActorPool *,void *,uint32_t handle) {
         require(manager.iteration.begin[3]==actor_at(2));
         require(!actors[2].priority_entry);
     }
-    if (insert_during_clear && handle==1) {
+    if (handle == 1 && retirement_action == RetirementAction::append) {
         actors[5].owner_references=1; actors[5].priority=1;
         require(kinoko_actor_manager_reindex(receiver(),actor_at(5)));
+    } else if (handle == 1 && retirement_action == RetirementAction::grow) {
+        for (int i = 1; i <= 4; ++i) {
+            actors[i].owner_references = 1;
+            actors[i].release_pending = 0;
+            actors[i].priority = i + 1;
+            require(kinoko_actor_manager_reindex(receiver(), actor_at(i)));
+        }
+    } else if (handle == 1 && retirement_action == RetirementAction::reorder) {
+        actors[3].priority = 30;
+        require(kinoko_actor_manager_reindex(receiver(), actor_at(3)));
+    } else if (handle == 1 && retirement_action == RetirementAction::reset) {
+        retirement_action = RetirementAction::none;
+        kinoko_actor_manager_reset(receiver());
+    } else if (handle == 3 && retirement_action == RetirementAction::drain_owners) {
+        retirement_action = RetirementAction::none;
+        kinoko_actor_owner_list_clear(receiver());
     }
     return 1;
 }
@@ -173,10 +191,10 @@ int main() {
     CHECK(kinoko_actor_manager_reindex(receiver(),actor_at(0)));
     layers[0]->begin=17;
     CHECK(kinoko_actor_manager_refresh(receiver())==1 && layers[0]->begin==17);
-    insert_during_clear=true;
+    retirement_action = RetirementAction::append;
     const auto before_clear=retired.size();
     kinoko_actor_manager_reset(receiver());
-    insert_during_clear=false;
+    retirement_action = RetirementAction::none;
     CHECK(retired.size()==before_clear+2 && retired.back()==6);
     CHECK(actors[5].owner_references==0 && manager.iteration_count==0);
     initialize_ok=false;
@@ -192,6 +210,53 @@ int main() {
     CHECK(kinoko_actor_manager_update(receiver(),nullptr)==0);
     CHECK((steps==std::vector<int>{0}) && motions.empty() && manager.cleanup_pending);
     clear_during_tick=false;
+    // The last pending entry is gone before its retirement hook adds a successor.
+    actors[0].release_pending = 1;
+    actors[0].owner_references = 1;
+    CHECK(kinoko_actor_manager_reindex(receiver(), actor_at(0)));
+    retirement_action = RetirementAction::append;
+    CHECK(kinoko_actor_manager_refresh(receiver()) == 1);
+    CHECK(manager.iteration.begin[0] == actor_at(5) && manager.iteration_count == 1);
+    CHECK(layers[3]->end == 1 && !manager.cleanup_pending);
+    retirement_action = RetirementAction::none;
+    kinoko_actor_manager_reset(receiver());
+
+    // Five survivors exceed the storage allocated for two actors on either ABI.
+    kinoko_native_buffer_destroy(&manager.iteration);
+    kinoko_native_buffer_destroy(&manager.callback_candidates);
+    actors[5].owner_references = 1;
+    CHECK(kinoko_actor_manager_reindex(receiver(), actor_at(0)));
+    CHECK(kinoko_actor_manager_reindex(receiver(), actor_at(5)));
+    retirement_action = RetirementAction::grow;
+    CHECK(kinoko_actor_manager_refresh(receiver()) == 5 && manager.iteration_count == 5);
+    CHECK(manager.iteration.end - manager.iteration.begin >= 5);
+    CHECK(manager.callback_candidates.end - manager.callback_candidates.begin >= 5);
+    CHECK(manager.iteration.begin[0] == actor_at(5));
+    for (int i = 1; i <= 4; ++i) CHECK(manager.iteration.begin[i] == actor_at(i));
+    retirement_action = RetirementAction::none;
+    kinoko_actor_manager_reset(receiver());
+
+    // Reindex the saved successor behind its peer without changing the tree size.
+    actors[0].priority = 0;
+    actors[3].priority = 10;
+    actors[4].priority = 20;
+    for (auto i : {0, 3, 4}) {
+        actors[i].owner_references = 1;
+        CHECK(kinoko_actor_manager_reindex(receiver(), actor_at(i)));
+    }
+    retirement_action = RetirementAction::reorder;
+    CHECK(kinoko_actor_manager_refresh(receiver()) == 2);
+    CHECK(manager.iteration.begin[0] == actor_at(4) && manager.iteration.begin[1] == actor_at(3));
+    CHECK(manager.iteration_count == 2 && layers[3]->end == 2);
+
+    // A nested reset consumes the remaining owners, never the active hook twice.
+    actors[0].release_pending = 0;
+    CHECK(kinoko_actor_manager_reindex(receiver(), actor_at(0)));
+    retirement_action = RetirementAction::reset;
+    retired.clear();
+    kinoko_actor_manager_reset(receiver());
+    CHECK((retired == std::vector<int>{1, 5, 4}));
+    CHECK(!actors[0].owner_references && !manager.actors.count && !manager.iteration_count);
     CameraBoundsRecord camera{};camera.bounds={0,0,10,10};
     actors[5].world_bounds={74,0,75,1};actors[5].active=0;
     CHECK(kinoko_actor_activate(actor_at(5),reinterpret_cast<KinokoCamera *>(&camera),64));
@@ -209,7 +274,9 @@ int main() {
     CHECK(kinoko_actor_owner_list_size(receiver()) == 2);
     ++actors[1].owner_references;
     const auto before_delete = retired.size();
+    retirement_action = RetirementAction::drain_owners;
     kinoko_method_actor_owner_delete(receiver(), nullptr, 0);
+    CHECK(retirement_action == RetirementAction::none);
     CHECK(pool_deleted && !manager.pool && !manager.owner_list);
     CHECK(actors[1].owner_references == 1 && !actors[2].owner_references);
     CHECK(retired.size() == before_delete + 1 && retired.back() == 3);
