@@ -872,7 +872,7 @@ void refresh_act_script_callbacks(SQVM* vm, void* script, const int32_t *environ
     kinoko::act::LayerObjectRecord wrapper{kinoko_sqrat_object_vtable(), vm, pair_storage(environment), 0, {}};
     kinoko_copy_act_callback(vm, script, offsetof(kinoko::act::ScriptStorageRecord,initialize), &wrapper, "Init");
     kinoko_copy_act_callback(vm, script, offsetof(kinoko::act::ScriptStorageRecord,update), &wrapper, "Update");
-    kinoko_copy_act_callback(vm, script, offsetof(kinoko::act::ScriptStorageRecord,release), &wrapper, "OnCreate");
+    kinoko_copy_act_callback(vm, script, offsetof(kinoko::act::ScriptStorageRecord, on_create), &wrapper, "OnCreate");
 }
 }
 
@@ -1799,7 +1799,7 @@ int32_t kinoko_root_table_register_resource(void* root_object, KinokoActRuntime*
     tables.global.owns_reference = 1;
     const auto registered = kinoko_register_act_script(script, &tables.global);
     kinoko_trace_i32("450f30:embedded-script-result", registered >= 0);
-    kinoko_execute_act_callback(script, offsetof(ScriptStorageRecord, release), "act:callback-oncreate");
+    kinoko_execute_act_callback(script, offsetof(ScriptStorageRecord, on_create), "act:callback-oncreate");
     kinoko_trace("act:published-without-begin-stage");
     return 1;
 }

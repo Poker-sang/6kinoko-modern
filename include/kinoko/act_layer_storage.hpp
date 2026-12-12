@@ -53,7 +53,7 @@ static_assert(sizeof(ScriptStorageRecord) == sizeof(ScriptTextRecord));
 static_assert(sizeof(ScriptStorageRecord) == sizeof(ScriptPayloadRecord));
 static_assert(offsetof(ScriptStorageRecord, initialize) == 4);
 static_assert(offsetof(ScriptStorageRecord, update) == 24);
-static_assert(offsetof(ScriptStorageRecord, release) == 44);
+static_assert(offsetof(ScriptStorageRecord, on_create) == 44);
 static_assert(offsetof(ScriptStorageRecord, file_name) == 64);
 static_assert(offsetof(ScriptStorageRecord, bytes) == 92);
 static_assert(offsetof(ScriptStorageRecord, size) == 96);

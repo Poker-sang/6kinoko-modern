@@ -13,7 +13,7 @@ struct ActCallbackRecord {
 };
 struct ScriptStorageRecord {
     const void* methods;
-    ActCallbackRecord initialize, update, release;
+    ActCallbackRecord initialize, update, on_create;
     legacy::StringRecord file_name;
     uint32_t unknown88;
     void* bytes;

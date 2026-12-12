@@ -52,7 +52,7 @@ extern "C" KinokoActLayer* kinoko_act_layer_initialize(KinokoActLayer* layer, SQ
     const auto script = record.view(&LayerStorageRecord::script);
     kinoko_construct_cact_script(script.data());
     for (const auto member : {&ScriptStorageRecord::initialize, &ScriptStorageRecord::update,
-                              &ScriptStorageRecord::release})
+                              &ScriptStorageRecord::on_create})
         script.view(member).set(&ActCallbackRecord::vm, vm);
     auto initialize_object = [vm](LayerObjectView object, const void* methods) {
         object.set(&LayerObjectRecord::methods, methods);

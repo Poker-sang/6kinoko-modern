@@ -43,6 +43,9 @@ void check_last_reference(Pair& table) {
 }
 
 extern "C" {
+char kinoko_sqrat_trace_enabled = 0;
+const void* kinoko_sqrat_object_vtable() { static const int identity = 1; return &identity; }
+const void* kinoko_sqrat_root_vtable() { static const int identity = 2; return &identity; }
 void kinoko_trace(const char*) {}
 void kinoko_trace_i32(const char*, int32_t) {}
 int32_t __fastcall kinoko_act_end_stage(KinokoActRuntime*, void*) { return 0; }
