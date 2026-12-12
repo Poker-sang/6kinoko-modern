@@ -34,6 +34,11 @@ void pending_text() {
     require(pending.length() == 2 && !std::memcmp(pending.data(), "a\0", 2) && text.glyphs.size() == 1);
     require(kinoko_string_pop(layout, 3, 0) && !pending.length() && text.glyphs.empty());
 
+    const char two_chars[] = "\x93\xfa\x96\x7b";
+    require(pending.assign(two_chars, 4) && kinoko_string_pop(layout, 1, 0));
+    require(pending.length() == 2 && !std::memcmp(pending.data(), two_chars, 2));
+    pending.clear();
+
     // Front pops visit live glyphs first. A double-byte lead loses one
     // byte, then the historical single-byte erase no longer advances.
     text.glyphs.emplace_back();

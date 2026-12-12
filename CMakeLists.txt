@@ -521,7 +521,7 @@ endfunction()
 kinoko_add_compatibility_contracts(
     map_layer_binding act_layer_span act_script_text actor_pool actor_manager bitmap savedata_file bytecode_wire
     file_archive script_random runtime_services directory_search input_actions input_script
-    replay replay_runtime mod_resources mod_scripts scene_operations graphics_runtime gpu_resource string_runtime
+    replay replay_runtime mod_resources mod_scripts scene_operations graphics_runtime gpu_resource string_runtime text_encoding
 )
 
 if(NOT WIN32)
