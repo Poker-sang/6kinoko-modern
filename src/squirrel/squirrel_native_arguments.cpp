@@ -1,4 +1,5 @@
 #include "kinoko/script_diagnostics.hpp"
+#include "kinoko/memory_access.hpp"
 #include "kinoko/squirrel_native_arguments.h"
 #include "kinoko/squirrel_host_compat.h"
 #include "kinoko/squirrel_host_object.hpp"
@@ -11,11 +12,6 @@ bool valid_index(HSQUIRRELVM vm, SQInteger index) noexcept {
     if (!vm || index == 0) return false;
     const auto top = sq_gettop(vm);
     return index > 0 ? index <= top : index >= -top;
-}
-void* payload_word(const void* payload) noexcept {
-    void* result;
-    std::memcpy(&result, payload, sizeof(result));
-    return result;
 }
 template<class T, class Getter>
 int32_t argument(HSQUIRRELVM vm, SQInteger index, SQObjectType expected,
@@ -30,82 +26,73 @@ int32_t argument(HSQUIRRELVM vm, SQInteger index, SQObjectType expected,
         sq_throwerror(vm, "sq_get*() failed (type error)");
         return 0;
     }
-    std::memcpy(output, &result, sizeof(result));
+    kinoko::memory::store(output, result);
     return 1;
 }
 } // namespace
 
-extern "C" void* kinoko_native_target_from_userdata(struct SQVM * vm_address) {
+extern "C" void* kinoko_native_target_from_userdata(SQVM* vm) {
     static int trace_count;
-    auto* vm = vm_address;
-    if (!vm) return (void*)(intptr_t)(0);
+    if (!vm) return nullptr;
     const auto top = sq_gettop(vm);
-    if (top <= 0) return (void*)(intptr_t)(0);
+    if (top <= 0) return nullptr;
     // CallNative appends the captured userdata AFTER all user arguments.
     // Initialize before querying: failed conversion does not write the output.
     SQUserPointer payload = nullptr;
     const auto status = sq_getuserdata(vm, -1, &payload, nullptr);
     const bool readable = SQ_SUCCEEDED(status) && payload &&
         sq_getsize(vm, -1) >= static_cast<SQInteger>(sizeof(void*));
+    auto* target = readable ? kinoko::memory::load<void*>(payload) : nullptr;
     if (trace_count < 96) {
-        kinoko_trace_i32("native-userdata:vm", diagnostic_address(vm_address));
-        kinoko_trace_i32("native-userdata:top", top);
-        kinoko_trace_i32("native-userdata:lookup", status);
+        kinoko_trace_i32("native-userdata:vm", diagnostic_address(vm));
+        kinoko_trace_i32("native-userdata:top", static_cast<int32_t>(top));
+        kinoko_trace_i32("native-userdata:lookup", static_cast<int32_t>(status));
         kinoko_trace_i32("native-userdata:payload", diagnostic_address(payload));
         const auto bits = static_cast<uint32_t>(diagnostic_address(payload));
         if (readable && bits >= 0x10000u && bits < 0x7f000000u)
-            kinoko_trace_i32("native-userdata:value", diagnostic_address(payload_word(payload)));
+            kinoko_trace_i32("native-userdata:value", diagnostic_address(target));
         ++trace_count;
     }
-    return (void*)(intptr_t)(readable ? payload_word(payload) : 0);
+    return target;
 }
-extern "C" void* kinoko_native_callback_from_stack(struct SQVM * vm_address) {
-    auto* vm = vm_address;
-    if (!vm || sq_gettop(vm) <= 0) return (void*)(intptr_t)(0);
+extern "C" void* kinoko_native_callback_from_stack(SQVM* vm) {
+    if (!vm || sq_gettop(vm) <= 0) return nullptr;
     SQUserPointer payload = nullptr, tag = nullptr;
-    if (SQ_FAILED(sq_getuserdata(vm, sq_gettop(vm), &payload, &tag)) || tag || !payload ||
+    if (SQ_FAILED(sq_getuserdata(vm, -1, &payload, &tag)) || tag || !payload ||
         sq_getsize(vm, -1) < static_cast<SQInteger>(sizeof(void*)))
-        return (void*)(intptr_t)(0);
-    return (void*)(intptr_t)(payload_word(payload));
+        return nullptr;
+    return kinoko::memory::load<void*>(payload);
 }
-extern "C" int32_t kinoko_native_string_arg(struct SQVM * vm_address, int32_t index, const char** output) {
+extern "C" int32_t kinoko_native_string_arg(SQVM* vm, int32_t index, const char** output) {
     static int trace_count;
-    auto* vm = vm_address;
     if (trace_count < 64) {
-        kinoko_trace_i32("native-string-arg:vm", diagnostic_address(vm_address));
+        kinoko_trace_i32("native-string-arg:vm", diagnostic_address(vm));
         kinoko_trace_i32("native-string-arg:index", index);
         kinoko_trace_i32("native-string-arg:type", valid_index(vm, index) ? sq_gettype(vm, index) : OT_NULL);
         ++trace_count;
     }
-    const SQChar* text = nullptr;
-    const auto result = argument(vm, index, OT_STRING, output ? &text : nullptr, sq_getstring);
-    if (result) {
-        std::memcpy(output, &text, sizeof(text));
-    }
-    return result;
+    return argument(vm, index, OT_STRING, output, sq_getstring);
 }
-extern "C" int32_t kinoko_native_integer_arg(struct SQVM * vm, int32_t index, int32_t* output) {
+extern "C" int32_t kinoko_native_integer_arg(SQVM* vm, int32_t index, int32_t* output) {
     SQInteger value = 0;
     const auto result = argument(vm, index, OT_INTEGER,
                                  output ? &value : nullptr, sq_getinteger);
-    if (result) { const auto narrowed=static_cast<int32_t>(value); std::memcpy(output,&narrowed,sizeof narrowed); }
+    if (result) kinoko::memory::store(output, static_cast<int32_t>(value));
     return result;
 }
-extern "C" int32_t kinoko_native_float_arg(struct SQVM * vm, int32_t index, float* output) {
+extern "C" int32_t kinoko_native_float_arg(SQVM* vm, int32_t index, float* output) {
     static_assert(sizeof(SQFloat) == sizeof(float));
     return argument(vm, index, OT_FLOAT, output, sq_getfloat);
 }
-extern "C" int32_t kinoko_native_value_pair(struct SQVM * vm_address, int32_t index, int32_t* output) {
-    auto* vm = vm_address;
+extern "C" int32_t kinoko_native_value_pair(SQVM* vm, int32_t index, int32_t* output) {
     // sq_getstackobj does NOT validate indices in Squirrel 2.2.2.
     if (!output || !vm || index < 1 || index > sq_gettop(vm)) return 0;
     HSQOBJECT value;
     sq_getstackobj(vm, index, &value);
-    std::memcpy(output, &value, sizeof(value));
+    kinoko::memory::store(output, value);
     return 1;
 }
-extern "C" int32_t kinoko_squirrel_pair_from_stack(struct SQVM * vm_address, int32_t index, int32_t* output) {
-    auto* vm = vm_address;
+extern "C" int32_t kinoko_squirrel_pair_from_stack(SQVM* vm, int32_t index, int32_t* output) {
     if (!output || !vm || index < 1 || index > sq_gettop(vm)) return 0;
     ObjectView destination(output);
     destination.initialize(kinoko_squirrel_object_vtable());

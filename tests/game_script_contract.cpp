@@ -9,6 +9,7 @@
 #include "kinoko/stage_runtime.h"
 #include "kinoko/render_queue.h"
 #include "kinoko/squirrel_host_compat.h"
+#include "kinoko/squirrel_native_arguments.h"
 #include "squirrel_bridge_test_support.hpp"
 #include <vector>
 using namespace bridge_test;
@@ -94,6 +95,22 @@ void* kinoko_clear_render_queue() { return 0; }
 void* kinoko_scene_create_render_layer(const char*) { return &layout_token; }
 }
 namespace {
+void capture_contract() {
+    Top restore(vm);
+    auto* target = &manager;
+    auto* short_payload = sq_newuserdata(vm, sizeof(target) - 1);
+    std::memset(short_payload, 0x7f, sizeof(target) - 1);
+    require(!kinoko_native_target_from_userdata(vm) && !kinoko_native_callback_from_stack(vm),
+        "partial pointer cannot be a native target");
+    sq_pop(vm, 1);
+
+    std::memcpy(sq_newuserdata(vm, sizeof(target)), &target, sizeof(target));
+    require(kinoko_native_target_from_userdata(vm) == target && kinoko_native_callback_from_stack(vm) == target,
+        "untagged capture preserves the complete native pointer");
+    require(SQ_SUCCEEDED(sq_settypetag(vm, -1, &layout_token)), "set capture tag");
+    require(kinoko_native_target_from_userdata(vm) == target && !kinoko_native_callback_from_stack(vm),
+        "only the target adapter accepts a tagged capture");
+}
 void register_entry(const char* name, SQFUNCTION entry, const void* target) {
     sq_pushroottable(vm); sq_pushstring(vm,name,-1);
     std::memcpy(sq_newuserdata(vm, sizeof(target)), &target, sizeof(target));
@@ -157,6 +174,6 @@ void api_contract() {
 }
 }
 int main() {
-    try { Machine machine; vm=machine.get(); api_contract(); return 0; }
+    try { Machine machine; vm=machine.get(); capture_contract(); api_contract(); return 0; }
     catch(const std::exception& e) { std::fprintf(stderr,"game script: %s\n",e.what()); return 1; }
 }
