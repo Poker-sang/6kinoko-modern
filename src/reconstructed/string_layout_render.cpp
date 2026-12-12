@@ -20,11 +20,18 @@ extern "C" int32_t __fastcall kinoko_method_update_string_layout(KinokoStringLay
     auto& text=*reinterpret_cast<TextRecord*>(layout);
     auto *layer=text.layer;
     if(!layer) return kinoko::graphics::error_failure;
-    if(text.rebuild) { kinoko_string_rebuild_queue(layout);text.rebuild = uint8_t{0}; }
-    StringView pending(&text.pending),displayed(&text.text);
+    if (text.rebuild) {
+        if (!kinoko_string_rebuild_queue(layout)) return kinoko::graphics::error_failure;
+        text.rebuild = 0;
+    }
+    const StringView pending(&text.pending), displayed(&text.text);
     // Original consumes pending multibyte characters before visibility testing.
-    if(pending.length()) {
-        const char* cursor=pending.data();
+    if (pending.length()) {
+        const char* cursor = pending.data();
+        // A rejected append must leave the pending bytes available for retry
+        // without adding duplicate glyphs to the display queue.
+        if (!displayed.append(cursor, static_cast<uint32_t>(std::strlen(cursor))))
+            return kinoko::graphics::error_failure;
         while(*cursor) {
             const char* next=kinoko::text::next(cursor);
             char character[8]{};
@@ -32,8 +39,7 @@ extern "C" int32_t __fastcall kinoko_method_update_string_layout(KinokoStringLay
             kinoko_string_add_character(layout,character);
             cursor=next;
         }
-        displayed.append(pending.data(),static_cast<uint32_t>(cursor-pending.data()));
-        pending.assign("",0);
+        pending.clear();
     }
     const kinoko::map::LayerView owner(layer);
     if(!owner.get(&kinoko::map::LayerRecord::visible)) return 0;

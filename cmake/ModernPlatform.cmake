@@ -108,10 +108,12 @@ endif()
 
 # Native text ownership and clone state compile on x86/x64 without Win32.
 add_executable(kinoko_string_runtime_contract tests/string_runtime_contract.cpp
-    src/reconstructed/legacy_string.cpp)
+    src/reconstructed/legacy_string.cpp src/reconstructed/string_text.cpp
+    src/reconstructed/string_glyph_cache.cpp)
 target_include_directories(kinoko_string_runtime_contract PRIVATE include)
 target_compile_features(kinoko_string_runtime_contract PRIVATE cxx_std_17)
 add_test(NAME string_runtime_contract COMMAND kinoko_string_runtime_contract)
+set_tests_properties(string_runtime_contract PROPERTIES TIMEOUT 30)
 
 add_executable(kinoko_method_entry_contract tests/method_entry_contract.cpp)
 target_include_directories(kinoko_method_entry_contract PRIVATE include)

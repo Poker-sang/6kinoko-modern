@@ -63,12 +63,13 @@ struct StringLayout {
         legacy::StringView(&pending).destroy();
         legacy::StringView(&text).destroy();
     }
-    void copy_state(const StringLayout& source) {
+    bool copy_state(const StringLayout& source) {
         // 43EC30/43EB80 leave both caches empty in the clone. Do not copy
         // FontRenderer's owning raw buffers merely to discard them again.
-        for(auto member:{&StringLayout::text,&StringLayout::pending,&StringLayout::face})
-            legacy::StringView(&(this->*member)).assign(
-                legacy::StringView(const_cast<legacy::StringRecord*>(&(source.*member))),0,UINT32_MAX);
+        for (auto member : {&StringLayout::text, &StringLayout::pending, &StringLayout::face}) {
+            const legacy::StringView input(const_cast<legacy::StringRecord*>(&(source.*member)));
+            if (!legacy::StringView(&(this->*member)).assign(input.data(), input.length())) return false;
+        }
         font_height=source.font_height;
         font_weight=source.font_weight;
         red=source.red;
@@ -95,7 +96,9 @@ struct StringLayout {
         origin_x=source.origin_x;
         origin_y=source.origin_y;
         rebuild=source.rebuild;
-        glyphs.clear();atlases.clear();
+        glyphs.clear();
+        atlases.clear();
+        return true;
     }
     FontAtlas* append_atlas(int32_t (*release)(int32_t)) {
         auto page=std::shared_ptr<FontAtlas>(new FontAtlas,[release](FontAtlas* value) {

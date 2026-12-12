@@ -22,7 +22,8 @@ void StringView::publish(std::string* value) const noexcept {
     fields.set(&StringOwnerFields::data,bytes);
     fields.set(&StringOwnerFields::owner,value);
     record_.set(&StringRecord::length,static_cast<uint32_t>(value->size()));
-    record_.set(&StringRecord::capacity,(std::max)(16u,static_cast<uint32_t>(value->capacity())));
+    const auto capacity = std::clamp<std::size_t>(value->capacity(), inline_bytes, maximum_size);
+    record_.set(&StringRecord::capacity, static_cast<uint32_t>(capacity));
 }
 std::string& StringView::ensure_owner() const {
     if(auto* value=owner()) return *value;
@@ -35,36 +36,65 @@ void StringView::destroy() const noexcept {
     StringRecord empty{};empty.capacity=inline_capacity;
     std::memcpy(storage(),&empty,sizeof(empty));
 }
-void StringView::assign(const char* source,uint32_t size) const {
-    if(!*this || size>maximum_size) return;
+void StringView::clear() const noexcept {
+    if (!*this) return;
+    if (auto* value = owner()) {
+        value->clear();
+        publish(value);
+    } else {
+        // An untouched inline record can be cleared without allocating an owner.
+        destroy();
+    }
+}
+bool StringView::assign(const char* source, uint32_t size) const {
+    if (!*this || size > maximum_size) return false;
     try {
         // Snapshot first: source may be any range in our current buffer,
         // including the old terminator, or our boundary's inline bytes.
         std::string snapshot;
         if(size) {if(source) snapshot.assign(source,size);else snapshot.resize(size);}
-        auto& value=ensure_owner();value.assign(snapshot);publish(&value);
-    } catch(...) {}
+        auto& value = ensure_owner();
+        value.assign(snapshot);
+        publish(&value);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
 }
-void StringView::assign(StringView source,uint32_t position,uint32_t size) const {
-    if(!*this || !source || position>source.length()) return;
-    assign(source.data()+position,(std::min)(source.length()-position,size));
+bool StringView::assign(StringView source, uint32_t position, uint32_t size) const {
+    if (!*this || !source || position > source.length()) return false;
+    size = (std::min)(source.length() - position, size);
+    if (storage() == source.storage()) {
+        if (auto* value = owner()) {
+            value->erase(position + size);
+            value->erase(0, position);
+            publish(value);
+            return true;
+        }
+    }
+    return assign(source.data() + position, size);
 }
-void StringView::append(const char* source,uint32_t size) const {
-    if(!*this) return;
+bool StringView::append(const char* source, uint32_t size) const {
+    if (!*this || length() > maximum_size) return false;
     const auto from=reinterpret_cast<uintptr_t>(source),begin=reinterpret_cast<uintptr_t>(data());
     if(source && from>=begin && from<begin+length()) {
         size=(std::min)(size,length()-static_cast<uint32_t>(from-begin));
     }
-    if(size>maximum_size-length()) return;
+    if (size > maximum_size - length()) return false;
     try {
         std::string snapshot;
         if(size) {if(source) snapshot.assign(source,size);else snapshot.resize(size);}
-        auto& value=ensure_owner();value.append(snapshot);publish(&value);
-    } catch(...) {}
+        auto& value = ensure_owner();
+        value.append(snapshot);
+        publish(&value);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
 }
-void StringView::append(StringView source,uint32_t position,uint32_t size) const {
-    if(!*this || !source || position>source.length()) return;
-    append(source.data()+position,(std::min)(source.length()-position,size));
+bool StringView::append(StringView source, uint32_t position, uint32_t size) const {
+    if (!*this || !source || position > source.length()) return false;
+    return append(source.data() + position, (std::min)(source.length() - position, size));
 }
 bool StringView::reserve(uint32_t requested,bool shrink) const {
     if(!*this || requested==invalid_size) return false;

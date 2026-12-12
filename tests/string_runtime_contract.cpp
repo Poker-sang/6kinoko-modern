@@ -1,4 +1,5 @@
 #include "kinoko/string_runtime.hpp"
+#include "kinoko/string_layout.h"
 #include "kinoko/resource_allocation.hpp"
 #include <cstdlib>
 #include <cstring>
@@ -6,6 +7,10 @@
 #include <type_traits>
 using kinoko::text::StringLayout;
 using kinoko::legacy::StringView;
+extern "C" {
+int32_t kinoko_string_layout_type_identity = 0;
+const void* kinoko_string_layout_methods() { return &kinoko_string_layout_type_identity; }
+}
 namespace {
 void require(bool condition) { if(!condition) std::abort(); }
 int released=0;
@@ -18,8 +23,48 @@ struct Throwing {
 };
 int Throwing::attempts=0;
 int Throwing::live=0;
+
+void pending_text() {
+    StringLayout text;
+    auto* layout = reinterpret_cast<KinokoStringLayout*>(&text);
+    const StringView pending(&text.pending), displayed(&text.text);
+    text.glyphs.emplace_back();
+    require(pending.assign("a\0b\x82\x6c", 5));
+    require(kinoko_string_pop(layout, 2, 0));
+    require(pending.length() == 2 && !std::memcmp(pending.data(), "a\0", 2) && text.glyphs.size() == 1);
+    require(kinoko_string_pop(layout, 3, 0) && !pending.length() && text.glyphs.empty());
+
+    // Front pops visit live glyphs first. A double-byte lead loses one
+    // byte, then the historical single-byte erase no longer advances.
+    text.glyphs.emplace_back();
+    require(kinoko_string_push_back(layout, "\x82\x6c" "x"));
+    require(kinoko_string_pop(layout, 1, 1) && text.glyphs.empty() && pending.length() == 3);
+    require(kinoko_string_pop(layout, INT32_MAX, 1) && !std::strcmp(pending.data(), "lx"));
+    require(pending.assign("x\x82", 2) && kinoko_string_pop(layout, 1, 0));
+    require(pending.length() == 1 && pending.data()[0] == 'x');
+
+    require(displayed.assign("shown", 5) && pending.assign("q\0r", 3));
+    text.glyphs.emplace_back();
+    text.cursor_x = 14;
+    require(kinoko_string_rebuild_queue(layout));
+    require(!displayed.length() && !std::strcmp(pending.data(), "shownq") && text.glyphs.empty());
+    require(text.rebuild && !text.cursor_x && text.line_height == text.font_height);
+
+    // Simulate a length that cannot be represented by the 24-byte record.
+    // The write must be rejected before reading the invalid range.
+    text.glyphs.emplace_back();
+    text.cursor_x = 23;
+    text.text.length = StringView::invalid_size;
+    require(!kinoko_string_rebuild_queue(layout));
+    require(!kinoko_method_clone_string_layout(layout, nullptr));
+    text.text.length = 0;
+    require(text.glyphs.size() == 1 && text.cursor_x == 23 && !std::strcmp(pending.data(), "shownq"));
+    require(!pending.append("x", StringView::invalid_size) && !pending.assign("y", StringView::invalid_size));
+    require(!std::strcmp(pending.data(), "shownq"));
+}
 }
 int main() {
+    pending_text();
     static_assert(!std::is_copy_constructible_v<StringLayout>);
     static_assert(sizeof(decltype(StringLayout::layer))==sizeof(void*));
     require(!kinoko::act::allocate_resources<Throwing>(nullptr,4));
@@ -46,7 +91,7 @@ int main() {
         StringView(&source.pending).assign("d\0e",3);
         source.scale_x=2;source.alignment=2;source.cursor_x=41;source.next_glyph_id=43;
         StringLayout clone;
-        clone.copy_state(source);
+        require(clone.copy_state(source));
         require(clone.glyphs.empty() && clone.atlases.empty());
         require(clone.scale_x==2 && clone.alignment==2 && clone.cursor_x==41 && clone.next_glyph_id==43);
         require(StringView(&clone.pending).length()==3 && !std::memcmp(StringView(&clone.pending).data(),"d\0e",3));

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstring>
+#include <exception>
 using kinoko::legacy::StringView;
 using Layout=kinoko::text::StringLayout;
 
@@ -18,35 +19,32 @@ extern "C" int32_t kinoko_string_prune_atlases(KinokoStringLayout* receiver) {
     return 1;
 }
 
-// 4410C0 rebuilds the pending byte string and discards glyph sprites. It does
-// not rasterize text here: later update consumes stBackQueue using kinoko::text::next.
-extern "C" int32_t kinoko_string_rebuild_queue(KinokoStringLayout* receiver) {
-    auto& record=*reinterpret_cast<Layout*>(receiver);
-    StringView text(&record.text);
-    StringView queue(&record.pending);
-    std::string pending(text.data(),text.length());
-    pending.append(queue.data(),queue.length());
-    text.assign("",0);
-    queue.assign("",0);
-    record.rebuild = uint8_t{1};
+// Keep the displayed text and glyphs until the rebuilt queue is ready.
+extern "C" int32_t kinoko_string_rebuild_queue(KinokoStringLayout* receiver) try {
+    auto& record = *reinterpret_cast<Layout*>(receiver);
+    const StringView text(&record.text), queue(&record.pending);
+    if (uint64_t{text.length()} + queue.length() > StringView::maximum_size) return 0;
+    std::string pending(text.data(), text.length());
+    pending.append(queue.data(), queue.length());
+    // The original rebuild stops at the first embedded zero byte.
+    if (!queue.assign(pending.data(), static_cast<uint32_t>(std::strlen(pending.c_str())))) return 0;
+    text.clear();
+    record.rebuild = 1;
     record.cursor_x = 0;
     record.cursor_y = 0;
     record.line_height = record.font_height;
     record.maximum_width = 0;
-    // Original passes the concatenated buffer through strlen (441160).
-    queue.append(pending.c_str(),static_cast<uint32_t>(std::strlen(pending.c_str())));
     record.glyphs.clear();
     return kinoko_string_prune_atlases(receiver);
+} catch (const std::exception&) {
+    return 0;
 }
-
 
 extern "C" KinokoStringLayout* kinoko_create_string_layout() {
     auto* layout=kinoko::act::allocate_resources<Layout>(kinoko_string_layout_methods());
     if(!layout) return nullptr;
-    try {
-        static const char face[]="\x82\x6c\x82\x72\x20\x83\x53\x83\x56\x83\x62\x83\x4e";
-        StringView(&layout->face).assign(face,13);
-    } catch(...) {
+    static constexpr char face[] = "\x82\x6c\x82\x72\x20\x83\x53\x83\x56\x83\x62\x83\x4e";
+    if (!StringView(&layout->face).assign(face, sizeof(face) - 1)) {
         kinoko::act::destroy_resources(layout,1,[](auto&){});
         return nullptr;
     }
@@ -57,11 +55,10 @@ extern "C" KinokoStringLayout* __fastcall kinoko_method_delete_string_layout(Kin
         reinterpret_cast<Layout*>(object),flags,[](auto&){}));
 }
 extern "C" KinokoStringLayout* __fastcall kinoko_method_clone_string_layout(KinokoStringLayout* source,void*) {
+    if (!source) return nullptr;
     auto* out=kinoko_create_string_layout();
     if(!out) return nullptr;
-    try {
-        reinterpret_cast<Layout*>(out)->copy_state(*reinterpret_cast<Layout*>(source));
-    } catch(...) {
+    if (!reinterpret_cast<Layout*>(out)->copy_state(*reinterpret_cast<const Layout*>(source))) {
         kinoko_method_delete_string_layout(out,nullptr,1);
         return nullptr;
     }

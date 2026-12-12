@@ -46,10 +46,13 @@ public:
         return result;
     }
     void destroy() const noexcept;
-    void assign(const char* source, std::uint32_t size) const;
-    void assign(StringView source, std::uint32_t position, std::uint32_t size) const;
-    void append(const char* source, std::uint32_t size) const;
-    void append(StringView source, std::uint32_t position, std::uint32_t size) const;
+    void clear() const noexcept;
+    // C++ callers can distinguish a rejected write from an empty string.
+    // The legacy C adapters still return their receiver.
+    bool assign(const char* source, std::uint32_t size) const;
+    bool assign(StringView source, std::uint32_t position, std::uint32_t size) const;
+    bool append(const char* source, std::uint32_t size) const;
+    bool append(StringView source, std::uint32_t position, std::uint32_t size) const;
     bool reserve(std::uint32_t capacity, bool shrink) const;
     // Borrowed buffer, including short storage; invalidated by mutation.
     // Its lifetime belongs to this record's native string owner.
