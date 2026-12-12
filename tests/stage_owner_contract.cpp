@@ -27,6 +27,7 @@ using kinoko::test::allocations_before_failure;
 struct State {
     bool reject = false, throw_load = false, throw_runtime = false, fail_publish = false;
     bool fail_document = false, replace_runtime = false;
+    bool nested_clear = false, replace_list = false;
     int documents = 0, deletes = 0, runtimes = 0, runtime_deletes = 0;
     KinokoStageOwner *owner = nullptr;
     KinokoActRuntime *latest_runtime = nullptr;
@@ -42,6 +43,11 @@ void* __fastcall delete_document(KinokoActDocument *document, void *, unsigned c
         CHECK(!runtime.get(&RuntimeRecord::active_document));
     }
     ++state.deletes;
+    if (state.nested_clear) {
+        CHECK(!kinoko_stage_list_value(kinoko_stage_list_first()));
+        kinoko_clear_global_stages();
+        CHECK(state.deletes == 1 && state.runtime_deletes == 0);
+    }
     // The real cleanup must re-read owner.runtime after this virtual callback.
     if (state.replace_runtime) {
         auto *replacement = static_cast<KinokoActRuntime *>(std::calloc(1, sizeof(RuntimeRecord)));
@@ -109,7 +115,13 @@ void kinoko_trace_i32(const char *, int32_t) {}
 void kinoko_trace_squirrel_name(const char *, int32_t) {}
 int32_t __fastcall kinoko_act_increment_frame(KinokoActRuntime *, void *) { return 0; }
 int32_t kinoko_act_update_frame(KinokoActRuntime*) { return 0; }
-int32_t kinoko_act_prepare_draw(KinokoActRuntime*) { return 0; }
+int32_t kinoko_act_prepare_draw(KinokoActRuntime* runtime) {
+    CHECK(runtime == state.latest_runtime);
+    if (state.replace_list) kinoko_clear_global_stages();
+    CHECK(kinoko_stage_list_append(nullptr));
+    CHECK(kinoko_stage_list_append(nullptr));
+    return 17;
+}
 int32_t kinoko_act_draw(KinokoActRuntime*, float, float) { return 0; }
 void kinoko_initialize_render_queue() {}
 void* kinoko_clear_render_queue() { return 0; }
@@ -155,7 +167,7 @@ int main() {
     CHECK(!kinoko_stage_load("failed-publication"));
     CHECK(kinoko_stage_count == 0 && kinoko_stage_list_first() == kinoko_stage_list_end());
     CHECK(state.deletes == 1 && state.runtime_deletes == 1);
-    reset();
+    reset(); state.nested_clear = true;
     state.owner = kinoko_stage_load("published");
     CHECK(state.owner && kinoko_stage_count == 1 && state.deletes == 0);
     CHECK(kinoko_stage_list_value(kinoko_stage_list_first()) == state.owner);
@@ -163,6 +175,18 @@ int main() {
     CHECK(kinoko_stage_count == 0 && state.deletes == 1 && state.runtime_deletes == 1);
     kinoko_clear_global_stages();
     CHECK(state.deletes == 1);
+    reset();
+    state.owner = kinoko_stage_load("append-during-prepare");
+    CHECK(state.owner && kinoko_stages_prepare_draw() == 0);
+    CHECK(kinoko_stage_count == 3 && !state.deletes);
+    kinoko_clear_global_stages();
+    CHECK(state.deletes == 1 && state.runtime_deletes == 1);
+    reset(); state.replace_list = true;
+    state.owner = kinoko_stage_load("replace-during-prepare");
+    CHECK(state.owner && kinoko_stages_prepare_draw() == 17);
+    CHECK(kinoko_stage_count == 2 && state.deletes == 1 && state.runtime_deletes == 1);
+    CHECK(kinoko_stages_prepare_draw() == 0);
+    kinoko_clear_global_stages();
     kinoko_stage_list_destroy();
     std::puts("PASS: ignored ACT load result, unchanged source borrow, virtual callback and caller/list ownership");
     return 0;

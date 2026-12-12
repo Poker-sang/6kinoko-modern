@@ -24,6 +24,8 @@ struct DocumentVirtuals {
 };
 struct DocumentPrefix { const DocumentVirtuals *vtable; };
 using OwnerView = kinoko::native::RecordView<OwnerRecord>;
+// Appending keeps list iterators valid. Clearing or destroying invalidates them.
+uint64_t list_revision() noexcept;
 static_assert(sizeof(OwnerRecord) == 3*sizeof(void*));
 static_assert(offsetof(OwnerRecord, holder) == sizeof(void*));
 static_assert(offsetof(OwnerRecord, runtime) == 2*sizeof(void*));

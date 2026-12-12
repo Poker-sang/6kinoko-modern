@@ -32,9 +32,16 @@ using RuntimeView = RecordView<RuntimeRecord>;
 // Keep the original integer return on empty or skipped passes at this boundary.
 int32_t stage_list_identity() { return diagnostic_address(kinoko_stage_list_end()); }
 
-KinokoActRuntime *stage_runtime(const KinokoStageNode *node) {
-    const auto owner = kinoko_stage_list_value(node);
-    return owner ? OwnerView(owner).get(&OwnerRecord::runtime) : nullptr;
+template<class Visit>
+void for_each_stage(Visit visit) {
+    const auto pass = list_revision();
+    for (auto* node = kinoko_stage_list_first(); node != kinoko_stage_list_end(); node = kinoko_stage_list_next(node)) {
+        auto* owner = kinoko_stage_list_value(node);
+        visit(owner ? OwnerView(owner).get(&OwnerRecord::runtime) : nullptr);
+        // Advance after the callback to include appends, but never follow a
+        // stale iterator if the callback cleared and repopulated this list.
+        if (list_revision() != pass) break;
+    }
 }
 
 }
@@ -55,8 +62,7 @@ extern "C" int32_t kinoko_stages_update() {
         return stage_list_identity();
     }
     int32_t result = stage_list_identity();
-    while (node != kinoko_stage_list_end()) {
-        const auto resource = stage_runtime(node);
+    for_each_stage([&](KinokoActRuntime* resource) {
         if (resource) {
             const RuntimeView runtime(resource);
             if (trace_index <= 8) {
@@ -74,9 +80,7 @@ extern "C" int32_t kinoko_stages_update() {
             result = kinoko_act_update_frame(resource);
             if (trace_index <= 8) kinoko_trace_i32("466050:update-result", result);
         }
-        // Advance after the callback, as in the original traversal.
-        node = kinoko_stage_list_next(node);
-    }
+    });
     return result;
 }
 
@@ -88,12 +92,10 @@ extern "C" int32_t kinoko_stages_prepare_draw() {
         kinoko_trace_i32("render:g603", stage_list_identity());
         kinoko_trace_i32("render:g603-first", diagnostic_address(kinoko_stage_list_first()));
     }
-    if (!kinoko_stage_list_end()) return 0;
     int32_t result = stage_list_identity();
-    for (auto node = kinoko_stage_list_first(); node != kinoko_stage_list_end(); node = kinoko_stage_list_next(node)) {
-        const auto resource = stage_runtime(node);
+    for_each_stage([&](KinokoActRuntime* resource) {
         result = resource ? kinoko_act_prepare_draw(resource) : 0;
-    }
+    });
     return result;
 }
 
@@ -105,15 +107,14 @@ extern "C" int32_t kinoko_stages_draw() {
         kinoko_trace_i32("render:g603-float", stage_list_identity());
         kinoko_trace_i32("render:g603-float-first", diagnostic_address(kinoko_stage_list_first()));
     }
-    if (!kinoko_stage_list_end()) return 0;
     int32_t result = stage_list_identity(), index = 0;
-    for (auto node = kinoko_stage_list_first(); node != kinoko_stage_list_end(); node = kinoko_stage_list_next(node), ++index) {
-        const auto resource = stage_runtime(node);
-        if (!resource) continue;
+    for_each_stage([&](KinokoActRuntime* resource) {
+        const auto current = index++;
+        if (!resource) return;
         const RuntimeView runtime(resource);
         if (trace_index <= 3) {
             auto *act = runtime.get(&RuntimeRecord::active_document);
-            kinoko_trace_i32("4660c0:index", index);
+            kinoko_trace_i32("4660c0:index", current);
             kinoko_trace_i32("4660c0:resource", diagnostic_address(resource));
             kinoko_trace_i32("4660c0:active", load<int32_t>(runtime.bytes(&RuntimeRecord::stage_active)));
             kinoko_trace_i32("4660c0:suspend", load<int32_t>(runtime.bytes(&RuntimeRecord::hidden)));
@@ -121,7 +122,7 @@ extern "C" int32_t kinoko_stages_draw() {
             if (act) kinoko::script::diagnostic_name("4660c0:act-name", kinoko_act_document_name(act));
         }
         result = kinoko_act_draw(resource, 0.0f, 0.0f);
-    }
+    });
     return result;
 }
 
