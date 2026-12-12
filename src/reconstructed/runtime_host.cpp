@@ -18,6 +18,7 @@
 #include <cstddef>
 #include "kinoko/legacy_string.hpp"
 #include "kinoko/squirrel_host_object.hpp"
+#include "kinoko/squirrel_local_object.hpp"
 #include "kinoko/squirrel_variable_record.hpp"
 
 namespace {
@@ -206,7 +207,7 @@ int32_t *kinoko_render_target_type(void) {
 void* __fastcall kinoko_color_destroy(void* receiver, void* unused_edx, char flags) {
     const void* methods = &kinoko_color_methods_storage;
     std::memcpy(receiver, &methods, sizeof methods);
-    if (flags & 1) kinoko_host_free_allocation((int32_t *)(intptr_t)receiver);
+    if (flags & 1) kinoko_host_free_allocation(static_cast<int32_t*>(receiver));
     return receiver;
 }
 
@@ -242,10 +243,8 @@ int32_t kinoko_host_initialize_camera(void) {
     return kinoko_camera_initialize(reinterpret_cast<KinokoCamera*>(&camera_state.record));
 }
 
-void kinoko_camera_class_copy(void* a1, void* a2) {
-
-    kinoko_camera_copy(
-        (KinokoCamera *)(intptr_t)a1, (KinokoCamera *)(intptr_t)a2);
+void kinoko_camera_class_copy(void* destination, void* source) {
+    kinoko_camera_copy(static_cast<KinokoCamera*>(destination), static_cast<KinokoCamera*>(source));
 }
 
 int32_t kinoko_host_clear_sound(void) {
@@ -253,9 +252,7 @@ int32_t kinoko_host_clear_sound(void) {
 }
 
 static int32_t kinoko_install_root_integer_delegate(void *object) {
-    kinoko::script::ObjectStorage temporary_object;
-    kinoko::script::ObjectStorage binding_object;
-    int32_t setdelegate_result;
+    kinoko::script::ObjectStorage binding_object{};
 
     kinoko_trace_i32("470d00:enter-g582", (*kinoko_native_binding_type(0)));
     kinoko_sqplus_object_get_delegate(object, &binding_object);
@@ -264,25 +261,28 @@ static int32_t kinoko_install_root_integer_delegate(void *object) {
     kinoko_trace_i32("470d00:delegate-data", kinoko::script::data_bits(binding_object.value));
     if (kinoko_sqplus_object_exists(&binding_object, "_set") == 0) {
         kinoko_trace_i32("470d00:after-4aa1a0-g582", (*kinoko_native_binding_type(0)));
-        kinoko_sqplus_object_new_table(&temporary_object);
-        kinoko_trace_i32("470d00:after-4a91c0-g582", (*kinoko_native_binding_type(0)));
-        kinoko_sqplus_object_assign(&binding_object, &temporary_object);
-        kinoko_trace_i32("470d00:after-4a95c0-g582", (*kinoko_native_binding_type(0)));
-        kinoko_sqplus_object_destroy(&temporary_object);
+        {
+            kinoko::script::LocalObject table;
+            kinoko_sqplus_object_new_table(table.data());
+            kinoko_trace_i32("470d00:after-4a91c0-g582", *kinoko_native_binding_type(0));
+            kinoko_sqplus_object_assign(&binding_object, table.data());
+            kinoko_trace_i32("470d00:after-4a95c0-g582", *kinoko_native_binding_type(0));
+        }
         kinoko_trace_i32("470d00:after-first-dtor-g582", (*kinoko_native_binding_type(0)));
-        kinoko_sqplus_bind_object_function(&temporary_object, &binding_object, reinterpret_cast<void*>(&kinoko_sqplus_table_set), "_set", "sn|b|s");
-        kinoko_trace_i32("470d00:after-set-binding-g582", (*kinoko_native_binding_type(0)));
-        kinoko_sqplus_object_destroy(&temporary_object);
+        auto bind = [&](auto function, const char* name, const char* mask, const char* trace) {
+            kinoko::script::LocalObject result;
+            kinoko_sqplus_bind_object_function(result.data(), &binding_object, reinterpret_cast<void*>(function), name, mask);
+            kinoko_trace_i32(trace, *kinoko_native_binding_type(0));
+        };
+        bind(&kinoko_sqplus_table_set, "_set", "sn|b|s", "470d00:after-set-binding-g582");
         kinoko_trace_i32("470d00:after-second-dtor-g582", (*kinoko_native_binding_type(0)));
-        kinoko_sqplus_bind_object_function(&temporary_object, &binding_object, reinterpret_cast<void*>(&kinoko_sqplus_table_get), "_get", "s");
-        kinoko_trace_i32("470d00:after-get-binding-g582", (*kinoko_native_binding_type(0)));
-        kinoko_sqplus_object_destroy(&temporary_object);
+        bind(&kinoko_sqplus_table_get, "_get", "s", "470d00:after-get-binding-g582");
         kinoko_trace_i32("470d00:after-third-dtor-g582", (*kinoko_native_binding_type(0)));
-        setdelegate_result = kinoko_sqplus_object_set_delegate(object, &binding_object);
-        kinoko_trace_i32("470d00:setdelegate-result", setdelegate_result);
+        const auto result = kinoko_sqplus_object_set_delegate(object, &binding_object);
+        kinoko_trace_i32("470d00:setdelegate-result", result);
         kinoko_trace_i32("470d00:after-4a9f60-g582", (*kinoko_native_binding_type(0)));
     }
-    int32_t result = (int32_t)(uintptr_t)kinoko_sqplus_object_destroy(&binding_object);
+    const auto result = kinoko::script::diagnostic_address(kinoko_sqplus_object_destroy(&binding_object));
     kinoko_trace_i32("470d00:exit-g582", (*kinoko_native_binding_type(0)));
     return result;
 }
@@ -321,8 +321,7 @@ int32_t kinoko_host_close_window(void) {
 }
 
 intptr_t kinoko_compile_file_native(struct SQVM* vm) {
-    const char* path;
-    int32_t result;
+    const char* path = nullptr;
     HSQOBJECT environment = kinoko::script::borrowed_value(
         kinoko_compile_environment_type, kinoko_compile_environment_slot);
 
@@ -332,8 +331,9 @@ intptr_t kinoko_compile_file_native(struct SQVM* vm) {
     if (sq_gettop(vm) > 3 &&
         sq_getstackobj(vm, 3, &environment) < 0)
         return -1;
-    result = kinoko_script_compile_file_argument((const char*)(uintptr_t)(path), &kinoko_compile_environment_vtable, vm, static_cast<int32_t>(environment._type), kinoko::script::data_bits(environment), 0);
-    sq_pushbool(vm, ((result) != 0));
+    const auto result = kinoko_script_compile_file_argument(path, &kinoko_compile_environment_vtable, vm,
+        static_cast<int32_t>(environment._type), kinoko::script::data_bits(environment), 0);
+    sq_pushbool(vm, result != 0);
     return 1;
 }
 
@@ -498,12 +498,12 @@ void* kinoko_native_void_type(void) {
 
 int32_t kinoko_host_create_native_instance(struct SQVM* vm, const char* class_name,
                         void* native_pointer, SQRELEASEHOOK release_hook) {
-    kinoko_sqplus_select_vm((struct SQVM *)(intptr_t)(vm));
-    return kinoko_native_instance_create(vm, (const char*)(uintptr_t)(class_name), (void*)(uintptr_t)(native_pointer), (SQRELEASEHOOK)(uintptr_t)(release_hook));
+    kinoko_sqplus_select_vm(vm);
+    return kinoko_native_instance_create(vm, class_name, native_pointer, release_hook);
 }
 
-void kinoko_host_free_allocation(int32_t * a1) {
-    free(a1);
+void kinoko_host_free_allocation(int32_t* allocation) {
+    std::free(allocation);
 }
 
 int32_t kinoko_host_destroy_global_callback(void) {
@@ -566,8 +566,8 @@ const struct KinokoAudioHostSymbols* kinoko_audio_host_symbols(void) {
 }
 
 static void kinoko_input_copy(void* destination, void* source) {
-    kinoko_input_manager_assign((KinokoInputManager*)(intptr_t)destination,
-        (const KinokoInputManager*)(intptr_t)source);
+    kinoko_input_manager_assign(static_cast<KinokoInputManager*>(destination),
+                                static_cast<const KinokoInputManager*>(source));
 }
 
 const KinokoCameraMapScriptSymbols *kinoko_camera_map_script_symbols(void) {
@@ -598,8 +598,7 @@ int32_t *kinoko_camera_binding_type(void) {
 }
 
 static void kinoko_map_copy(void* destination, void* source) {
-    kinoko_map_manager_assign(
-        (KinokoMapManager*)(intptr_t)destination, (KinokoMapManager*)(intptr_t)source);
+    kinoko_map_manager_assign(static_cast<KinokoMapManager*>(destination), static_cast<KinokoMapManager*>(source));
 }
 
 int32_t *kinoko_map_binding_type(void) {

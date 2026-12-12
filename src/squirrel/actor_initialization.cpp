@@ -8,35 +8,21 @@
 #include "kinoko/squirrel_game_objects.h"
 #include "kinoko/memory_access.hpp"
 #include "kinoko/squirrel_host_object.hpp"
+#include "kinoko/squirrel_local_object.hpp"
 #include <cstdlib>
 
 
 namespace {
 using namespace kinoko::actor;
+using kinoko::script::LocalObject;
 // These are external SqPlus references, not SQObjectPtr values. Their release
 // order and the consuming initialization-call ABI match Squirrel 2.2.2.
-void assign(void *destination,const void *source) {
-    kinoko_sqplus_object_assign((void *)(destination), (const void *)(source));
-}
-void release(void *object) { kinoko_sqplus_object_destroy(object); }
-class LocalObject final {
-    KinokoOwnedObjectWords words_{};
-public:
-    LocalObject() { kinoko_sqplus_object_initialize(&words_); }
-    explicit LocalObject(const void *source) { kinoko_sqplus_object_copy_construct(&words_,source); }
-    ~LocalObject() { release(&words_); }
-    LocalObject(const LocalObject&)=delete;
-    LocalObject& operator=(const LocalObject&)=delete;
-    KinokoOwnedObjectWords *data() { return &words_; }
-    KinokoOwnedObjectWords transfer() {
-        const auto result=words_;
-        kinoko_sqplus_object_initialize(&words_);
-        return result;
-    }
-};
 struct CallbackOwner {
     KinokoScriptCallback value{};
-    ~CallbackOwner() { release(&value.closure); release(&value.environment); }
+    ~CallbackOwner() {
+        kinoko_sqplus_object_destroy(&value.closure);
+        kinoko_sqplus_object_destroy(&value.environment);
+    }
 };
 }
 
@@ -46,9 +32,9 @@ extern "C" void kinoko_actor_tick(KinokoActor *actor) {
     if (!actor) return;
     const ActorView view(actor);
     const auto take=view.get(&ActorRecord::take);
-    const auto type=kinoko_sqplus_object_type((void *)(view.bytes(&ActorRecord::update_function)));
+    const auto type = kinoko_sqplus_object_type(view.bytes(&ActorRecord::update_function));
     const auto trace=kinoko_actor_trace_step_begin(actor,type);
-    if (type==0x08000100) {
+    if (type == OT_CLOSURE) {
         const auto result=kinoko_actor_step_callback(actor);
         kinoko_actor_trace_step_end(actor,result,trace);
     }
@@ -73,7 +59,7 @@ extern "C" int32_t kinoko_actor_initialize(KinokoActor *actor,KinokoActorManager
         kinoko::script::ObjectView(instance.data()).write(
             kinoko::script::upstream::sqplus_create_instance(vm,
                 kinoko::script::ObjectView(kinoko_actor_class_object()).value()));
-        assign(view.bytes(&ActorRecord::script_object),instance.data());
+        kinoko_sqplus_object_assign(view.bytes(&ActorRecord::script_object), instance.data());
     }
     kinoko_sqplus_object_set_instance((void *)(view.bytes(&ActorRecord::script_object)), (void *)(actor));
 
@@ -95,8 +81,8 @@ extern "C" int32_t kinoko_actor_initialize(KinokoActor *actor,KinokoActorManager
     view.set(&ActorRecord::active,static_cast<uint8_t>((view.get(&ActorRecord::initial).chip_flags&0x20000)==0));
     view.set(&ActorRecord::registration_flag20,uint8_t{0});
     view.set(&ActorRecord::visible,uint8_t{1});
-    assign(view.bytes(&ActorRecord::initial_function),first.data());
-    assign(view.bytes(&ActorRecord::initial_argument),second.data());
+    kinoko_sqplus_object_assign(view.bytes(&ActorRecord::initial_function), first.data());
+    kinoko_sqplus_object_assign(view.bytes(&ActorRecord::initial_argument), second.data());
     view.set(&ActorRecord::spawn_x,x);
     view.set(&ActorRecord::blend,int32_t{1});
     view.set(&ActorRecord::priority,int32_t{0});
@@ -141,8 +127,8 @@ extern "C" int32_t kinoko_actor_initialize(KinokoActor *actor,KinokoActorManager
         auto &owner_state=owner.value;
         kinoko_script_callback_construct(&owner_state,nullptr);
         view.set(&ActorRecord::update_vm,owner_state.vm);
-        assign(view.bytes(&ActorRecord::update_environment),&owner_state.environment);
-        assign(view.bytes(&ActorRecord::update_function),&owner_state.closure);
+        kinoko_sqplus_object_assign(view.bytes(&ActorRecord::update_environment), &owner_state.environment);
+        kinoko_sqplus_object_assign(view.bytes(&ActorRecord::update_function), &owner_state.closure);
     }
     view.view(&ActorRecord::initial).set(&InitialData::chip_bound_type,uint16_t{0xffff});
     view.set(&ActorRecord::hits,std::array<int32_t,4>{});
@@ -151,7 +137,7 @@ extern "C" int32_t kinoko_actor_initialize(KinokoActor *actor,KinokoActorManager
     view.set(&ActorRecord::free_height,1000.0f);
     view.set(&ActorRecord::crushed,uint8_t{0});
 
-    if (vm && kinoko_sqplus_object_type(first.data())==0x08000100) {
+    if (vm && kinoko_sqplus_object_type(first.data()) == OT_CLOSURE) {
         LocalObject callback_argument;
         CallbackOwner call;
         auto &call_state=call.value;
@@ -183,6 +169,6 @@ extern "C" KinokoActor *kinoko_actor_create_map_instance(KinokoActorManager *man
 }
 extern "C" KinokoActor *kinoko_actor_create_collision_proxy(KinokoActorManager *manager) {
     KinokoOwnedObjectWords empty{};
-    kinoko_sqplus_object_initialize((void *)(&empty));
+    kinoko_sqplus_object_initialize(&empty);
     return kinoko_actor_manager_create(manager,&empty,0.0f,0.0f,1.0f,&empty,nullptr);
 }

@@ -1,5 +1,6 @@
 #include "kinoko/actor_records.hpp"
 #include "kinoko/squirrel_binding_detail.hpp"
+#include "kinoko/squirrel_local_object.hpp"
 #include "kinoko/actor_methods.h"
 #include "kinoko/actor_animation.h"
 #include "kinoko/actor_lifecycle.h"
@@ -91,9 +92,10 @@ constexpr ActorField fields[] = {
 } // namespace
 
 extern "C" int32_t kinoko_actor_register_script_class(void) {
-    int32_t actor[sizeof(KinokoOwnedObjectWords)/sizeof(int32_t)]{};
-    kinoko_sqplus_define_actor_class(actor, "Actor", 0);
-    kinoko_sqplus_object_assign(kinoko_actor_class_object(), (const void *)(actor));
+    ObjectStorage storage{};
+    auto* actor = reinterpret_cast<int32_t*>(&storage);
+    kinoko_sqplus_define_actor_class(actor, "Actor", nullptr);
+    kinoko_sqplus_object_assign(kinoko_actor_class_object(), actor);
     for (const auto& method : methods)
         kinoko_sqplus_register_actor_method(kinoko_actor_default_vm(), actor, method.name, method.target, method.wrapper, 0);
     auto* descriptor = kinoko_native_binding_type(-1);
@@ -102,15 +104,16 @@ extern "C" int32_t kinoko_actor_register_script_class(void) {
             field.kind == FieldKind::Float ? kinoko_sqplus_bind_float : kinoko_sqplus_bind_boolean;
         bind(actor, descriptor, field.offset, const_cast<char*>(field.name), field.flags);
     }
-    // Construct OT_NULL explicitly; zero-filled object storage is not OT_NULL.
-    int32_t null_object[sizeof(KinokoOwnedObjectWords)/sizeof(int32_t)]{}, key[sizeof(KinokoOwnedObjectWords)/sizeof(int32_t)]{};
-    kinoko_sqplus_object_initialize((void *)(null_object));
-    kinoko_sqplus_object_assign(kinoko_actor_step_key(), kinoko_sqplus_new_string((void *)(key), (const char *)("step")));
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(key)));
-    kinoko_sqplus_object_assign(kinoko_actor_user_key(), kinoko_sqplus_new_string((void *)(key), (const char *)("user")));
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(key)));
-    kinoko_sqplus_object_raw_set_object(kinoko_actor_class_object(), kinoko_actor_step_key(), (const void *)(null_object));
-    kinoko_sqplus_object_raw_set_object(kinoko_actor_class_object(), kinoko_actor_user_key(), (const void *)(null_object));
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(null_object)));
-    return (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(actor)));
+    {
+        LocalObject null_object;
+        auto assign_key = [](void* destination, const char* name) {
+            LocalObject key;
+            kinoko_sqplus_object_assign(destination, kinoko_sqplus_new_string(key.data(), name));
+        };
+        assign_key(kinoko_actor_step_key(), "step");
+        assign_key(kinoko_actor_user_key(), "user");
+        kinoko_sqplus_object_raw_set_object(kinoko_actor_class_object(), kinoko_actor_step_key(), null_object.data());
+        kinoko_sqplus_object_raw_set_object(kinoko_actor_class_object(), kinoko_actor_user_key(), null_object.data());
+    }
+    return static_cast<int32_t>(reinterpret_cast<uintptr_t>(kinoko_sqplus_object_destroy(actor)));
 }
