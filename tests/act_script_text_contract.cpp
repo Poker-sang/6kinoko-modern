@@ -4,6 +4,7 @@
 #include "kinoko/act_runtime.h"
 #include "kinoko/file_io_layout.h"
 #include "kinoko/legacy_method_entries.h"
+#include "allocation_failure.hpp"
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -14,18 +15,6 @@
 #include <new>
 #include <stdexcept>
 #include <vector>
-
-namespace { bool fail_next_cpp_allocation = false; }
-void* operator new(std::size_t size) {
-    if (fail_next_cpp_allocation) {
-        fail_next_cpp_allocation = false;
-        throw std::bad_alloc();
-    }
-    if (void* value = std::malloc(size ? size : 1)) return value;
-    throw std::bad_alloc();
-}
-void operator delete(void* value) noexcept { std::free(value); }
-void operator delete(void* value, std::size_t) noexcept { std::free(value); }
 
 namespace {
 using namespace kinoko::act;
@@ -141,11 +130,11 @@ void payload_assignment() {
 
     // Filename allocation failure follows successful payload allocation. The
     // live record must retain both its old extent and its old owned storage.
-    fail_next_cpp_allocation = true;
+    kinoko::test::allocations_before_failure = 0;
     bool rejected = false;
     try { assign_script_payload(destination.view(), source.view()); }
     catch (const std::bad_alloc&) { rejected = true; }
-    fail_next_cpp_allocation = false;
+    kinoko::test::allocations_before_failure = -1;
     require(rejected && std::memcmp(&destination.record, before_bytes.data(), before_bytes.size()) == 0,
         "failed assignment preserves the entire destination record");
     expect_text(destination, "keep");

@@ -5,19 +5,20 @@
 #include "kinoko/integer_vector.h"
 #include "kinoko/integer_map.h"
 #include "kinoko/texture_store.h"
+#include "allocation_failure.hpp"
 #include <cstdlib>
-#include <new>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <string>
 #include <vector>
 using namespace kinoko::actor;
+using kinoko::test::allocations_before_failure;
 struct KinokoArchiveReader { std::vector<unsigned char> bytes; size_t cursor=0; };
 namespace {
 KinokoArchiveReader stream;
 int closes=0,loads=0;
-int releases=0, allocations_before_failure=-1, fail_after_last_read=-1;
+int releases=0, fail_after_last_read=-1;
 bool fail_texture_append=false;
 std::string loaded_path;
 template<class T> void put(T value) {
@@ -36,15 +37,6 @@ void frame(int16_t duration,bool first) {
     zero(24);zero(6);
 }
 }
-// Fail each allocation after the final frame header, when the take is published.
-void* operator new(std::size_t size) {
-    if (allocations_before_failure==0) { allocations_before_failure=-1; throw std::bad_alloc(); }
-    if (allocations_before_failure>0) --allocations_before_failure;
-    if (auto* ptr=std::malloc(size ? size : 1)) return ptr;
-    throw std::bad_alloc();
-}
-void operator delete(void* ptr) noexcept { std::free(ptr); }
-void operator delete(void* ptr,std::size_t) noexcept { std::free(ptr); }
 extern "C" {
 KinokoTextureSlot kinoko_texture_slots[KINOKO_TEXTURE_CAPACITY]{};
 int32_t kinoko_reader_open(KinokoArchiveReader **output,const char *) { *output=&stream;stream.cursor=0;return 1; }

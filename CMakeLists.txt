@@ -505,7 +505,7 @@ add_executable(kinoko_act_layer_span_contract tests/act_layer_span_contract.cpp)
 target_include_directories(kinoko_act_layer_span_contract PRIVATE include)
 add_test(NAME act_layer_span_contract COMMAND kinoko_act_layer_span_contract)
 
-add_executable(kinoko_act_script_text_contract tests/act_script_text_contract.cpp)
+add_executable(kinoko_act_script_text_contract tests/act_script_text_contract.cpp tests/allocation_failure.cpp)
 target_include_directories(kinoko_act_script_text_contract PRIVATE include "${KINOKO_SQUIRREL2_ROOT}/include")
 target_link_libraries(kinoko_act_script_text_contract PRIVATE kinoko_squirrel_cpp_vm kinoko_legacy_string)
 add_test(NAME act_script_text_contract COMMAND kinoko_act_script_text_contract)
@@ -745,8 +745,9 @@ target_compile_options(kinoko_act_document_optimized_contract PRIVATE /O2)
 add_test(NAME act_document_optimized_contract COMMAND kinoko_act_document_optimized_contract)
 
 add_executable(kinoko_stage_owner_contract
-    tests/stage_owner_contract.cpp src/reconstructed/stage_runtime.cpp
-    src/reconstructed/stage_cleanup.cpp src/reconstructed/act_source.cpp)
+    tests/stage_owner_contract.cpp tests/allocation_failure.cpp
+    src/reconstructed/stage_runtime.cpp src/reconstructed/stage_cleanup.cpp
+    src/reconstructed/act_source.cpp src/reconstructed/integer_map.cpp)
 target_include_directories(kinoko_stage_owner_contract PRIVATE include "${KINOKO_SQUIRREL2_ROOT}/include")
 target_compile_options(kinoko_stage_owner_contract PRIVATE /O2)
 add_test(NAME stage_owner_contract COMMAND kinoko_stage_owner_contract)
@@ -855,7 +856,7 @@ target_include_directories(kinoko_actor_render_contract PRIVATE include)
 target_link_libraries(kinoko_actor_render_contract PRIVATE kinoko_native_methods)
 add_test(NAME actor_render_contract COMMAND kinoko_actor_render_contract)
 
-add_executable(kinoko_pat_animation_contract tests/pat_animation_contract.cpp)
+add_executable(kinoko_pat_animation_contract tests/pat_animation_contract.cpp tests/allocation_failure.cpp)
 target_include_directories(kinoko_pat_animation_contract PRIVATE include)
 target_link_libraries(kinoko_pat_animation_contract PRIVATE kinoko_native_methods)
 add_test(NAME pat_animation_contract COMMAND kinoko_pat_animation_contract)
@@ -927,7 +928,7 @@ add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 kinoko_add_compatibility_contracts(
     script_callback_status string_atlas input_device act_key_clone act_association map_chip_cache collision_support
     pat_animation audio_runtime act_callback_ownership squirrel_source_vm game_script sqrat_object
-    act_document_optimized act_resource_pass
+    act_document_optimized act_resource_pass stage_owner
 )
 # This Windows-only fixture runs in PowerShell, without a corresponding binary.
 set_tests_properties(replay_session_contract PROPERTIES LABELS compatibility)

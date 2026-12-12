@@ -8,8 +8,10 @@
 #include "kinoko/act_resource.h"
 #include <cstddef>
 #include <cstdlib>
-#include <new>
+#include <climits>
+#include <iterator>
 #include <list>
+#include <new>
 #include "kinoko/memory_access.hpp"
 #include "kinoko/script_diagnostics.hpp"
 
@@ -25,36 +27,26 @@ using StageList = std::list<KinokoStageNode>;
 struct KinokoStageNode { KinokoStageOwner *owner; StageList::iterator position; };
 
 namespace {
-inline void*& stage_list_slot = kinoko_stage_list_slot;
-inline int32_t& stage_count_slot = kinoko_stage_count;
-inline KinokoIntegerMap*& sound_lookup_slot = kinoko_sound_lookup;
-inline int32_t& sound_lookup_count_slot = kinoko_sound_lookup_count;
-// The C ABI slots are retained for original callers and contract fixtures.
-// Only this file owns the list allocation and sound lookup tree.
-void*& stage_list_word() { return stage_list_slot; }
-int32_t& stage_list_count() { return stage_count_slot; }
-KinokoIntegerMap*& sound_lookup() { return sound_lookup_slot; }
-int32_t& sound_lookup_count() { return sound_lookup_count_slot; }
 using namespace kinoko::stage;
-using kinoko::native::RecordView;
 
-StageList* stages() { return static_cast<StageList*>(stage_list_word()); }
+StageList* stages() { return static_cast<StageList*>(kinoko_stage_list_slot); }
 void release_stage_list() {
-    delete stages();stage_list_word()=0;stage_list_count()=0;
+    delete stages();
+    kinoko_stage_list_slot = nullptr;
+    kinoko_stage_count = 0;
 }
 void release_render_queue() { kinoko_clear_render_queue(); }
 void release_sound_tree() {
-    kinoko_integer_map_destroy(sound_lookup());sound_lookup()=nullptr;sound_lookup_count()=0;
+    kinoko_integer_map_destroy(kinoko_sound_lookup);
+    kinoko_sound_lookup = nullptr;
+    kinoko_sound_lookup_count = 0;
 }
-
-
 }
 
 extern "C" void kinoko_stage_owner_destroy(KinokoStageOwner *storage) {
     if (!storage) return;
     const OwnerView owner(storage);
     const auto source = owner.get(&OwnerRecord::document);
-    auto *runtime_pointer = owner.get(&OwnerRecord::runtime);
     const auto holder = owner.get(&OwnerRecord::holder);
     std::free(holder);
     owner.set(&OwnerRecord::holder, static_cast<KinokoActSourceHolder *>(nullptr));
@@ -63,19 +55,19 @@ extern "C" void kinoko_stage_owner_destroy(KinokoStageOwner *storage) {
         owner.set(&OwnerRecord::document, static_cast<KinokoActDocument *>(nullptr));
     }
     // The source destructor is a callback and may update the owner record.
-    runtime_pointer = owner.get(&OwnerRecord::runtime);
-    if (runtime_pointer) {
+    if (auto* runtime_pointer = owner.get(&OwnerRecord::runtime)) {
         kinoko_act_runtime_dispose(runtime_pointer);
         std::free(runtime_pointer);
     }
     std::free(storage);
 }
 
-// Use real CRT registration and callable source addresses; original absolute
-// executable addresses cannot be registered in the reconstructed process.
 extern "C" int32_t kinoko_register_stage_list_cleanup() {
     kinoko_stage_list_construct();
-    return std::atexit(release_stage_list);
+    if (!stages()) return -1;
+    const int result = std::atexit(release_stage_list);
+    if (result) release_stage_list();
+    return result;
 }
 
 extern "C" int32_t kinoko_register_render_queue_cleanup() {
@@ -84,15 +76,25 @@ extern "C" int32_t kinoko_register_render_queue_cleanup() {
 }
 
 extern "C" int32_t kinoko_register_sound_tree_cleanup() {
-    sound_lookup()=kinoko_integer_map_create();sound_lookup_count()=0;
-    return std::atexit(release_sound_tree);
+    kinoko_sound_lookup = kinoko_integer_map_create();
+    kinoko_sound_lookup_count = 0;
+    if (!kinoko_sound_lookup) return -1;
+    const int result = std::atexit(release_sound_tree);
+    if (result) release_sound_tree();
+    return result;
 }
 
 // 465F70: destroy payloads first, reset the list, then release its nodes.
 extern "C" int32_t kinoko_clear_global_stages() {
-    if(!stages()) return 0;
-    for(auto& entry:*stages()) { kinoko_stage_owner_destroy(entry.owner);entry.owner=nullptr; }
-    stages()->clear();stage_list_count()=0;return kinoko::script::diagnostic_address(stage_list_word());
+    auto* list = stages();
+    if (!list) return 0;
+    for (auto& entry : *list) {
+        kinoko_stage_owner_destroy(entry.owner);
+        entry.owner = nullptr;
+    }
+    list->clear();
+    kinoko_stage_count = 0;
+    return kinoko::script::diagnostic_address(list);
 }
 
 // 470890: the rebuilt sound manager owns buffers in its SE pool and BGM
@@ -100,15 +102,19 @@ extern "C" int32_t kinoko_clear_global_stages() {
 // the non-owning original ID lookup tree, preserving its sentinel.
 extern "C" int32_t kinoko_clear_global_sound() {
     kinoko_audio_shutdown_resources();
-    kinoko_integer_map_clear(sound_lookup());
-    sound_lookup_count() = 0;
+    kinoko_integer_map_clear(kinoko_sound_lookup);
+    kinoko_sound_lookup_count = 0;
     return 1;
 }
 
-extern "C" void kinoko_stage_list_construct() { stage_list_word()=new StageList;stage_list_count()=0; }
+extern "C" void kinoko_stage_list_construct() {
+    if (stages()) return;
+    kinoko_stage_list_slot = kinoko::memory::allocate_container<StageList>();
+    kinoko_stage_count = 0;
+}
 extern "C" void kinoko_stage_list_destroy() { release_stage_list(); }
 extern "C" KinokoStageNode *kinoko_stage_list_end() {
-    return static_cast<KinokoStageNode*>(stage_list_word());
+    return static_cast<KinokoStageNode*>(kinoko_stage_list_slot);
 }
 extern "C" KinokoStageNode *kinoko_stage_list_first() {
     return stages() && !stages()->empty() ? &stages()->front() : kinoko_stage_list_end();
@@ -122,11 +128,16 @@ extern "C" KinokoStageOwner *kinoko_stage_list_value(const KinokoStageNode *node
     return node->owner;
 }
 extern "C" KinokoStageNode *kinoko_stage_list_append(KinokoStageOwner *owner) {
-    stages()->emplace_back();
-    auto position = std::prev(stages()->end());
-    position->owner = owner;
-    position->position = position;
-    stage_list_count() = static_cast<int32_t>(stages()->size());
-    return &*position;
+    auto* list = stages();
+    if (!list || list->size() == list->max_size() || list->size() >= INT32_MAX) return nullptr;
+    try {
+        auto& node = list->emplace_back();
+        node.owner = owner;
+        node.position = std::prev(list->end());
+        kinoko_stage_count = static_cast<int32_t>(list->size());
+        return &node;
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
 }
 

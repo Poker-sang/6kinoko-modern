@@ -1,6 +1,5 @@
 #include "kinoko/integer_map.h"
 #include "kinoko/game_runtime.h"
-extern "C" { KinokoGameMasks kinoko_game_masks{}; }
 #include "kinoko/stage_cleanup.h"
 #include "kinoko/stage_runtime.h"
 #include "kinoko/stage_records.hpp"
@@ -9,6 +8,7 @@ extern "C" { KinokoGameMasks kinoko_game_masks{}; }
 #include "kinoko/act_resource_records.hpp"
 #include "kinoko/act_source.h"
 #include "kinoko/act_resource.h"
+#include "allocation_failure.hpp"
 #include <type_traits>
 #include <cstdio>
 #include <cstdlib>
@@ -23,9 +23,9 @@ static_assert(std::is_same_v<decltype(RuntimeRecord::source_holder), KinokoActSo
 static_assert(std::is_same_v<decltype(&kinoko_act_runtime_initialize),
     KinokoActRuntime *(*)(KinokoActRuntime *, KinokoActSourceHolder *)>);
 namespace {
-bool fail_next_new = false;
+using kinoko::test::allocations_before_failure;
 struct State {
-    bool reject = false, throw_load = false, throw_runtime = false, throw_publish = false;
+    bool reject = false, throw_load = false, throw_runtime = false, fail_publish = false;
     bool fail_document = false, replace_runtime = false;
     int documents = 0, deletes = 0, runtimes = 0, runtime_deletes = 0;
     KinokoStageOwner *owner = nullptr;
@@ -57,17 +57,10 @@ void* __fastcall delete_document(KinokoActDocument *document, void *, unsigned c
     return nullptr;
 }
 DocumentVirtuals virtuals{{}, delete_document};
-void reset() { CHECK(!fail_next_new); state = {}; }
+void reset() { CHECK(allocations_before_failure < 0); state = {}; }
 }
-// Deterministically fail the actual std::list node allocation, not a fake list.
-void *operator new(std::size_t size) {
-    if (fail_next_new) { fail_next_new = false; throw std::bad_alloc(); }
-    if (auto *p = std::malloc(size ? size : 1)) return p;
-    throw std::bad_alloc();
-}
-void operator delete(void *p) noexcept { std::free(p); }
-void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 extern "C" {
+KinokoGameMasks kinoko_game_masks{};
 void* kinoko_stage_list_slot = nullptr;
 int32_t kinoko_stage_count = 0, kinoko_sound_lookup_count = 0;
 KinokoIntegerMap* kinoko_sound_lookup = nullptr;
@@ -95,6 +88,7 @@ KinokoActRuntime *kinoko_act_runtime_initialize(KinokoActRuntime *storage, Kinok
     runtime.set(&RuntimeRecord::source_holder, holder);
     runtime.set(&RuntimeRecord::active_document, static_cast<KinokoActDocument *>(nullptr));
     ++state.runtimes;
+    if (state.fail_publish) allocations_before_failure = 0;
     return storage;
 }
 void kinoko_act_runtime_dispose(KinokoActRuntime *storage) {
@@ -108,7 +102,6 @@ void kinoko_act_runtime_dispose(KinokoActRuntime *storage) {
     // production stage cleanup owns the raw runtime allocation
 }
 int32_t kinoko_root_table_construct_this(KinokoActRuntime*, struct SQVM*, void*) {
-    if (state.throw_publish) fail_next_new = true;
     return 1;
 }
 void kinoko_trace(const char *) {}
@@ -118,15 +111,28 @@ int32_t __fastcall kinoko_act_increment_frame(KinokoActRuntime *, void *) { retu
 int32_t kinoko_act_update_frame(KinokoActRuntime*) { return 0; }
 int32_t kinoko_act_prepare_draw(KinokoActRuntime*) { return 0; }
 int32_t kinoko_act_draw(KinokoActRuntime*, float, float) { return 0; }
-KinokoIntegerMap* kinoko_integer_map_create() { return 0; }
-void kinoko_integer_map_destroy(KinokoIntegerMap*) {}
-void kinoko_integer_map_clear(KinokoIntegerMap*) {}
 void kinoko_initialize_render_queue() {}
 void* kinoko_clear_render_queue() { return 0; }
 int32_t kinoko_audio_shutdown_resources() { return 0; }
 }
 int main() {
     kinoko_stage_owner_destroy(nullptr);
+    allocations_before_failure = 0;
+    CHECK(kinoko_register_stage_list_cleanup() != 0 && !kinoko_stage_list_slot);
+    allocations_before_failure = 0;
+    CHECK(kinoko_register_sound_tree_cleanup() != 0 && !kinoko_sound_lookup);
+    auto* lookup = kinoko_integer_map_create();
+    CHECK(lookup && kinoko_integer_map_put(lookup, 7, 42));
+    allocations_before_failure = 0;
+    CHECK(!kinoko_integer_map_put(lookup, 8, 24));
+    CHECK(kinoko_integer_map_size(lookup) == 1 && *kinoko_integer_map_find(lookup, 7) == 42);
+    kinoko_integer_map_destroy(lookup);
+    reset(); state.fail_document = true;
+    CHECK(!kinoko_stage_load("no-document") && !state.documents && !state.deletes);
+    reset(); state.throw_load = true;
+    CHECK(!kinoko_stage_load("load-allocation") && state.deletes == 1 && !state.runtimes);
+    reset(); state.throw_runtime = true;
+    CHECK(!kinoko_stage_load("runtime-allocation") && state.deletes == 1 && !state.runtime_deletes);
     // 466179 ignores the load status and continues to the resource pass.
     reset(); state.reject = true;
     state.owner = kinoko_stage_load("rejected");
@@ -144,6 +150,11 @@ int main() {
     kinoko_stage_owner_destroy(state.owner);
     CHECK(state.deletes == 1 && state.runtime_deletes == 1);
     kinoko_stage_list_construct();
+    CHECK(kinoko_stage_list_end());
+    reset(); state.fail_publish = true;
+    CHECK(!kinoko_stage_load("failed-publication"));
+    CHECK(kinoko_stage_count == 0 && kinoko_stage_list_first() == kinoko_stage_list_end());
+    CHECK(state.deletes == 1 && state.runtime_deletes == 1);
     reset();
     state.owner = kinoko_stage_load("published");
     CHECK(state.owner && kinoko_stage_count == 1 && state.deletes == 0);
