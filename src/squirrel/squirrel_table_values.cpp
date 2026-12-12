@@ -5,8 +5,7 @@
 extern "C" struct SQVM *kinoko_primary_vm;
 namespace {
 using namespace kinoko::script;
-inline SQVM*& current_vm_storage = kinoko_primary_vm;
-HSQUIRRELVM current_vm() { return reinterpret_cast<HSQUIRRELVM>(current_vm_storage); }
+HSQUIRRELVM current_vm() noexcept { return kinoko_primary_vm; }
 void initialize(int32_t* object) { ObjectView(object).initialize(kinoko_squirrel_object_vtable()); }
 }
 extern "C" int32_t kinoko_squirrel_object_from_pair(int32_t* object, int32_t type, intptr_t data) {
@@ -33,7 +32,7 @@ extern "C" int32_t kinoko_squirrel_object_copy(int32_t* destination, const int32
     auto vm = current_vm();
     if (!destination || !source || !vm) return 0;
     if (destination == source) return 1;
-    const auto value = ObjectView(const_cast<int32_t*>(source)).value();
+    const auto value = ObjectView(source).value();
     initialize(destination); // This helper constructs a new scratch wrapper.
     ObjectView(destination).assign(vm, value);
     return 1;

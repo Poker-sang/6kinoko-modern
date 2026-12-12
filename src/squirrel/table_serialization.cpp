@@ -16,7 +16,7 @@
 extern "C" struct SQVM *kinoko_primary_vm;
 // Savedata's SqPlus references require the live primary VM at each recursive
 // container boundary, distinct from the compiled LocalScript VM.
-namespace { HSQUIRRELVM serialization_vm() { return reinterpret_cast<HSQUIRRELVM>(kinoko_primary_vm); } }
+namespace { HSQUIRRELVM serialization_vm() { return kinoko_primary_vm; } }
 
 extern "C" void kinoko_trace(const char *);
 extern "C" void kinoko_trace_i32(const char *, int32_t);
@@ -73,23 +73,20 @@ struct TableStream {
     }
 };
 
-// SqPlus stores a vtable and an externally retained HSQOBJECT in three words.
-// The helpers below own and release that reference; nested copies hand their
-// new reference to the recursive call, as the original 4722E0/472820 do.
+// The path entries transfer one external reference. All recursive calls
+// borrow their wrapper and release their own temporary values on return.
 struct Object {
     kinoko::script::ObjectStorage storage{};
-    Object() = default;
+    Object() { kinoko_sqplus_object_initialize(raw()); }
     Object(const void* vtable, int32_t type, intptr_t data) : storage{vtable, kinoko::script::borrowed_value(type, data)} {}
+    Object(const Object&) = delete;
+    Object& operator=(const Object&) = delete;
+    ~Object() { kinoko_sqplus_object_destroy(raw()); }
     int32_t *raw() noexcept { return reinterpret_cast<int32_t*>(&storage); }
     int32_t type() const noexcept { return static_cast<int32_t>(storage.value._type); }
     intptr_t data() const noexcept { return kinoko::script::data_bits(storage.value); }
-    void initialize() noexcept { kinoko_sqplus_object_initialize(raw()); }
-    void destroy() noexcept { kinoko_sqplus_object_destroy(raw()); }
     bool assign(int32_t type_tag, intptr_t bits) noexcept {
         return kinoko_squirrel_object_from_pair(raw(), type_tag, bits) != 0;
-    }
-    bool copy_from(Object &source) noexcept {
-        return kinoko_squirrel_object_copy(raw(), source.raw()) != 0;
     }
 };
 static_assert(sizeof(Object) == sizeof(kinoko::script::ObjectStorage));
@@ -109,68 +106,61 @@ bool write_string(TableStream &stream, Object &object) {
     return stream.write(length) && stream.write_bytes(text, length);
 }
 
-bool read_table(TableStream &stream, Object parent, unsigned nesting = 1) {
-    if (nesting > kMaximumNesting) {
-        parent.destroy();
-        return false;
-    }
-    Object key, value;
-    key.initialize();
-    value.initialize();
-    bool ok = stream.buffer && serialization_vm();
-    if (ok && nesting == 1) sq_reservestack(serialization_vm(), 8);
-    while (ok) {
-        uint32_t value_type = 0, key_type = 0;
-        if (!stream.read(value_type)) { ok = false; break; }
-        if ((value_type & 0x7eu) == 0) break; // OT_NULL terminates each container.
-        if (!stream.read(key_type)) { ok = false; break; }
+bool read_table(TableStream& stream, Object& parent, unsigned nesting = 1) {
+    auto* vm = serialization_vm();
+    if (!stream.buffer || !vm || nesting > kMaximumNesting) return false;
+    if (nesting == 1) sq_reservestack(vm, 8);
+    for (;;) {
+        uint32_t type = 0, key_type = 0;
+        if (!stream.read(type)) return false;
+        if ((type & 0x7eu) == 0) return true; // OT_NULL terminates each container.
+        if (!stream.read(key_type)) return false;
+        Object key, value;
         if (key_type == OT_INTEGER) {
-            int32_t raw_key = 0;
-            if (!stream.read(raw_key) || !key.assign(key_type, raw_key)) {
-                ok = false; break;
-            }
+            int32_t number = 0;
+            if (!stream.read(number) || !key.assign(key_type, number)) return false;
         } else if (key_type == OT_STRING) {
-            if (!read_string(stream, key)) { ok = false; break; }
-        } else { ok = false; break; }
+            if (!read_string(stream, key)) return false;
+        } else {
+            return false;
+        }
 
-        if (value_type == OT_INTEGER) {
-            // Wire integers are signed 32-bit, even when VM integers are wider.
-            int32_t raw_value = 0;
-            ok = stream.read(raw_value) && value.assign(value_type, raw_value);
-        } else if (value_type == OT_FLOAT) {
-            // Float payloads are raw IEEE bits; keep unused native high bytes zero.
-            uint32_t raw_value = 0;
-            ok = stream.read(raw_value) && value.assign(value_type, raw_value);
-        } else if (value_type == OT_BOOL) {
+        switch (type) {
+        case OT_INTEGER: {
+            // Sign-extend the 32-bit wire integer on wider VMs.
+            int32_t number = 0;
+            if (!stream.read(number) || !value.assign(type, number)) return false;
+            break;
+        }
+        case OT_FLOAT: {
+            uint32_t bits = 0;
+            if (!stream.read(bits) || !value.assign(type, bits)) return false;
+            break;
+        }
+        case OT_BOOL: {
             uint8_t boolean = 0;
-            ok = stream.read(boolean) && value.assign(value_type, boolean);
-        } else if (value_type == OT_STRING) {
-            ok = read_string(stream, value);
-        } else if (value_type == OT_ARRAY || value_type == OT_TABLE) {
-            Object nested;
+            if (!stream.read(boolean) || !value.assign(type, boolean)) return false;
+            break;
+        }
+        case OT_STRING:
+            if (!read_string(stream, value)) return false;
+            break;
+        case OT_ARRAY: {
             uint32_t count = 0;
-            if (value_type == OT_ARRAY &&
-                (!stream.read(count) || count > 0x100000u)) ok = false;
-            if (ok) {
-                void *created = value_type == OT_ARRAY
-                    ? kinoko_sqplus_object_new_array(value.raw(), static_cast<int32_t>(count))
-                    : kinoko_sqplus_object_new_table(value.raw());
-                ok = created && kinoko_sqplus_object_raw_set_object(
-                    parent.raw(), key.raw(), value.raw()) && nested.copy_from(value);
-                if (ok) ok = read_table(stream, nested, nesting + 1);
-            }
-        } else { ok = false; }
-
-        if (ok && value_type != OT_ARRAY && value_type != OT_TABLE)
-            ok = kinoko_sqplus_object_raw_set_object(
-                parent.raw(), key.raw(), value.raw()) != 0;
-        value.destroy();
-        key.destroy();
+            if (!stream.read(count) || count > 0x100000u ||
+                !kinoko_sqplus_object_new_array(value.raw(), static_cast<int32_t>(count))) return false;
+            break;
+        }
+        case OT_TABLE:
+            if (!kinoko_sqplus_object_new_table(value.raw())) return false;
+            break;
+        default:
+            return false;
+        }
+        // Publish the child before decoding its entries, preserving partial reads.
+        if (!kinoko_sqplus_object_raw_set_object(parent.raw(), key.raw(), value.raw())) return false;
+        if ((type == OT_ARRAY || type == OT_TABLE) && !read_table(stream, value, nesting + 1)) return false;
     }
-    value.destroy();
-    key.destroy();
-    parent.destroy();
-    return ok;
 }
 
 struct ContainerPath {
@@ -180,73 +170,62 @@ struct ContainerPath {
     unsigned nesting;
 };
 
-bool write_table(TableStream &stream, Object input, const ContainerPath* ancestors = nullptr) {
+bool write_table(TableStream& stream, Object& input, const ContainerPath* ancestors = nullptr) {
+    auto* vm = serialization_vm();
     const ContainerPath path{ancestors, input.type(), input.data(),
         ancestors ? ancestors->nesting + 1 : 1};
-    if (path.nesting > kMaximumNesting) {
-        input.destroy();
-        return false;
-    }
-    // Only active ancestors form a cycle. A shared child in separate branches
-    // is still serialized twice, as required by the original tree format.
-    for (auto* ancestor = ancestors; ancestor; ancestor = ancestor->parent) {
-        if (ancestor->type == path.type && ancestor->data == path.data) {
-            input.destroy();
+    if (!stream.buffer || !vm || path.nesting > kMaximumNesting) return false;
+    // A shared child in separate branches is still serialized twice.
+    for (auto* ancestor = ancestors; ancestor; ancestor = ancestor->parent)
+        if (ancestor->type == path.type && ancestor->data == path.data) return false;
+
+    // BeginIteration leaves a container and an iterator on the VM stack for
+    // each active ancestor. Reserve once and pop on every exit path.
+    if (!ancestors) sq_reservestack(vm, 2 * kMaximumNesting + 8);
+    if (!kinoko_sqplus_object_begin_iteration(input.raw())) return false;
+    struct EndIteration {
+        ~EndIteration() { kinoko_sqplus_object_end_iteration(); }
+    } iteration;
+
+    for (;;) {
+        Object key, value;
+        if (!kinoko_sqplus_object_next(key.raw(), value.raw()))
+            return stream.write(static_cast<uint32_t>(OT_NULL));
+        const auto type = static_cast<uint32_t>(value.type());
+        if ((type & 0x7eu) == 0) continue; // Omit unsupported values before the tag.
+        if (!stream.write(type)) return false;
+        const auto key_type = static_cast<uint32_t>(key.type());
+        if (key_type == OT_INTEGER) {
+            if (!stream.write(key_type) || !stream.write(static_cast<int32_t>(key.data()))) return false;
+        } else if (key_type == OT_STRING) {
+            if (!stream.write(key_type) || !write_string(stream, key)) return false;
+        } else {
+            return false;
+        }
+
+        switch (type) {
+        case OT_INTEGER:
+        case OT_FLOAT:
+            if (!stream.write(static_cast<int32_t>(value.data()))) return false;
+            break;
+        case OT_BOOL:
+            if (!stream.write(static_cast<uint8_t>(value.data()))) return false;
+            break;
+        case OT_STRING:
+            if (!write_string(stream, value)) return false;
+            break;
+        case OT_ARRAY: {
+            const auto count = kinoko_sqplus_object_size(value.raw());
+            if (count < 0 || !stream.write(count)) return false;
+            [[fallthrough]];
+        }
+        case OT_TABLE:
+            if (!write_table(stream, value, &path)) return false;
+            break;
+        default:
             return false;
         }
     }
-    Object container, key, value;
-    container.initialize();
-    key.initialize();
-    value.initialize();
-    bool ok = stream.buffer && serialization_vm();
-    // BeginIteration leaves two values per ancestor on the Squirrel 2.2 VM
-    // stack. Native API pushes do not grow that stack automatically.
-    if (ok && !ancestors) sq_reservestack(serialization_vm(), 2 * kMaximumNesting + 8);
-    bool iterating = false;
-    if (ok) ok = container.assign(input.type(), input.data());
-    if (ok) ok = iterating = kinoko_sqplus_object_begin_iteration(container.raw()) != 0;
-
-    while (ok && iterating && kinoko_sqplus_object_next(key.raw(), value.raw())) {
-        const uint32_t value_type = static_cast<uint32_t>(value.type());
-        const uint32_t key_type = static_cast<uint32_t>(key.type());
-        // 4728E9 skips null and other non-serializable values before the tag.
-        if ((value_type & 0x7eu) == 0) continue;
-        if (!stream.write(value_type)) { ok = false; break; }
-        if (key_type == OT_INTEGER) {
-            ok = stream.write(key_type) && stream.write(static_cast<int32_t>(key.data()));
-        } else if (key_type == OT_STRING) {
-            ok = stream.write(key_type) && write_string(stream, key);
-        } else { ok = false; }
-        if (!ok) break;
-
-        if (value_type == OT_INTEGER || value_type == OT_FLOAT) {
-            ok = stream.write(static_cast<int32_t>(value.data()));
-        } else if (value_type == OT_BOOL) {
-            const uint8_t boolean = static_cast<uint8_t>(value.data());
-            ok = stream.write(boolean);
-        } else if (value_type == OT_STRING) {
-            ok = write_string(stream, value);
-        } else if (value_type == OT_ARRAY || value_type == OT_TABLE) {
-            Object nested;
-            if (value_type == OT_ARRAY) {
-                const int32_t count = kinoko_sqplus_object_size(value.raw());
-                ok = count >= 0 && stream.write(count);
-            }
-            if (ok) ok = nested.copy_from(value) && write_table(stream, nested, &path);
-        }
-        value.destroy();
-        key.destroy();
-    }
-    if (iterating) {
-        if (ok) ok = stream.write(static_cast<uint32_t>(OT_NULL));
-        kinoko_sqplus_object_end_iteration();
-    }
-    value.destroy();
-    key.destroy();
-    container.destroy();
-    input.destroy();
-    return ok;
 }
 
 using kinoko::io::File;
@@ -275,16 +254,12 @@ int32_t load_file(const char *path, Object input) {
                 kinoko_trace_i32("savedata:decoded-size", decoded_size);
                 if (decoded_size > 0) {
                     TableStream stream(decoded.get(), decoded_size);
-                    Object table;
-                    if (table.assign(input.type(), input.data())) {
-                        result = read_table(stream, table);
-                        kinoko_trace_i32("savedata:decoded-consumed", stream.position);
-                    }
+                    result = read_table(stream, input);
+                    kinoko_trace_i32("savedata:decoded-consumed", stream.position);
                 }
             }
         }
     }
-    input.destroy();
     kinoko_trace_i32("savedata:load-result", result);
     return result;
 }
@@ -299,8 +274,7 @@ int32_t save_file(const char *path, Object input) {
     auto encoded = allocate_buffer();
     if (raw && encoded) {
         TableStream stream(raw.get(), kFileBufferSize);
-        Object table;
-        if (table.assign(input.type(), input.data()) && write_table(stream, table)) {
+        if (write_table(stream, input)) {
             kinoko_trace_i32("savedata:raw-size", stream.position);
             const uint32_t encoded_size = static_cast<uint32_t>(kinoko_compress_buffer(
                 raw.get(), stream.position, encoded.get(), kFileBufferSize));
@@ -314,7 +288,6 @@ int32_t save_file(const char *path, Object input) {
             }
         }
     }
-    input.destroy();
     kinoko_trace_i32("savedata:save-result", result);
     return result;
 }
@@ -326,14 +299,16 @@ int32_t save_file(const char *path, Object input) {
 int32_t kinoko_savedata_read_table_entry(int32_t *stream, const void* vtable,
                                       int32_t type, intptr_t data) {
     kinoko::savedata::TableStream view(stream);
-    const auto result = kinoko::savedata::read_table(view, {vtable, type, data});
+    kinoko::savedata::Object input(vtable, type, data);
+    const auto result = kinoko::savedata::read_table(view, input);
     view.publish(stream);
     return result;
 }
 int32_t kinoko_savedata_write_table_entry(int32_t *stream, const void* vtable,
                                       int32_t type, intptr_t data) {
     kinoko::savedata::TableStream view(stream);
-    const auto result = kinoko::savedata::write_table(view, {vtable, type, data});
+    kinoko::savedata::Object input(vtable, type, data);
+    const auto result = kinoko::savedata::write_table(view, input);
     view.publish(stream);
     return result;
 }

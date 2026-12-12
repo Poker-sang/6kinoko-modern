@@ -21,8 +21,8 @@
 // Only unrelated game host/diagnostic ports are supplied by this fixture.
 extern "C" {
 struct SQVM *kinoko_primary_vm = nullptr;
-const void* kinoko_squirrel_object_vtable(void) { return reinterpret_cast<const void*>(0x12345678); }
-void* kinoko_native_void_type(void) { return reinterpret_cast<void*>(0x13572468); }
+const void* kinoko_squirrel_object_vtable(void) { static const int identity = 1; return &identity; }
+void* kinoko_native_void_type(void) { static int identity = 2; return &identity; }
 void kinoko_trace(const char*) {}
 void kinoko_trace_i32(const char*, int32_t) {}
 void kinoko_trace_squirrel_name(const char*, int32_t) {}
@@ -39,7 +39,7 @@ class Machine {
 public:
     HSQUIRRELVM vm = sq_open(128);
     Machine() {
-        require(vm != nullptr, "open VM"); kinoko_primary_vm = reinterpret_cast<SQVM*>(vm);
+        require(vm != nullptr, "open VM"); kinoko_primary_vm = vm;
         sq_setcompilererrorhandler(vm, [](HSQUIRRELVM, const SQChar* error,
             const SQChar* source, SQInteger line, SQInteger column) {
             std::fprintf(stderr,"%s:%lld:%lld: %s\n",source,
@@ -81,12 +81,16 @@ bool file_call(HSQUIRRELVM vm, const std::string& path, const char* table, bool 
     sq_pushroottable(vm); sq_pushstring(vm,table,-1);
     require(SQ_SUCCEEDED(sq_get(vm,-2)),"find fixture table");
     HSQOBJECT value; require(SQ_SUCCEEDED(sq_getstackobj(vm,-1,&value)),"get table object");
-    // The original by-value SqPlus argument transfers this external reference.
-    sq_addref(vm,&value); sq_settop(vm,top);
-    const auto result=save
-        ? kinoko_savedata_save_file_entry(path.c_str(), (const void*)(uintptr_t)(kinoko_squirrel_object_vtable()), value._type, kinoko::script::data_bits(value))
-        : kinoko_savedata_load_file_entry(path.c_str(), (const void*)(uintptr_t)(kinoko_squirrel_object_vtable()), value._type, kinoko::script::data_bits(value));
+    // Keep an independent handle while the by-value argument is consumed.
+    const bool container = value._type == OT_TABLE || value._type == OT_ARRAY;
+    if (container) sq_addref(vm, &value);
+    sq_addref(vm, &value);
+    sq_settop(vm, top);
+    const auto entry = save ? kinoko_savedata_save_file_entry : kinoko_savedata_load_file_entry;
+    const auto result = entry(path.c_str(), kinoko_squirrel_object_vtable(), value._type,
+                              kinoko::script::data_bits(value));
     require(sq_gettop(vm)==top,"file call stack balance");
+    if (container) require(sq_release(vm, &value) == SQTrue, "file call releases its external reference");
     return result!=0;
 }
 void word(Bytes& b,uint32_t v) { for(unsigned i=0;i<4;++i) b.push_back(static_cast<unsigned char>(v>>(i*8))); }
