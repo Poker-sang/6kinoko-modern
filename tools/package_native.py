@@ -21,47 +21,80 @@ name = "6kinoko-modern-" + args.platform + "-" + revision[:8]
 windows = args.platform.startswith("windows-")
 suffix = ".exe" if windows else ""
 archive_suffix = ".zip" if windows else ".tar.gz"
-args.output.mkdir(parents=True, exist_ok=True)
 root = args.output / name
-if root.exists() or (args.output / (name + archive_suffix)).exists():
+archive = args.output / (name + archive_suffix)
+if root.exists() or archive.exists():
     raise SystemExit("Refusing to overwrite retained package")
-root.mkdir()
-required = ["kinoko_modern_gpu"+suffix, "kinoko_gpu_transfer_contract"+suffix, "fonts/NotoSansCJKjp-Regular.otf", "fonts/LICENSE"]
-extension = "dxbc" if windows else "msl" if args.platform == "macos-universal" else "spv"
-required += ["shaders/sprite." + stage + "." + extension for stage in ["vert", "frag"]]
-for relative in required:
-    source = args.runtime / relative
+
+if windows:
+    extension = "dxbc"
+    launchers = ("launch.cmd", "run-with-diagnostics.cmd")
+elif args.platform == "macos-universal":
+    extension = "msl"
+    launchers = ("Launch.command", "Diagnose.command")
+else:
+    extension = "spv"
+    launchers = ("launch.sh", "diagnose.sh")
+
+# Package only published presets, never a developer's entire config directory.
+executables = ("kinoko_modern_gpu" + suffix, "kinoko_gpu_transfer_contract" + suffix)
+runtime_files = [
+    *executables,
+    "fonts/NotoSansCJKjp-Regular.otf",
+    "fonts/LICENSE",
+    f"shaders/sprite.vert.{extension}",
+    f"shaders/sprite.frag.{extension}",
+]
+files = {relative: args.runtime / relative for relative in runtime_files}
+files.update({
+    "config/input-actions.classic.cfg": repo / "config/input-actions.classic.cfg",
+    "config/input-actions.split.cfg": repo / "config/input-actions.split.cfg",
+    "MODS.md": repo / "docs/modern-platform/mods.md",
+    "INPUT-ACTIONS.md": repo / "docs/modern-platform/input-actions.md",
+})
+if windows:
+    files["replay_session.ps1"] = repo / "tools/replay_session.ps1"
+    files["REPLAY.md"] = repo / "docs/modern-platform/replay.md"
+
+# Do not reserve this revision's output directory for a build missing an input.
+for source in files.values():
     if not source.is_file() or not source.stat().st_size:
         raise SystemExit("Missing required runtime file: " + str(source))
+root.mkdir(parents=True)
+for relative, source in files.items():
     destination = root / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
-shutil.copytree(repo / "config", root / "config")
-shutil.copy2(repo / "docs/modern-platform/mods.md", root / "MODS.md")
+for executable in executables:
+    os.chmod(root / executable, 0o755)
 
-shutil.copy2(repo / "docs/modern-platform/input-actions.md", root / "INPUT-ACTIONS.md")
 if windows:
-    shutil.copy2(repo / "tools/replay_session.ps1", root / "replay_session.ps1")
-    shutil.copy2(repo / "docs/modern-platform/replay.md", root / "REPLAY.md")
     for mode, filename in [("record", "Record-Replay.cmd"), ("play", "Play-Replay.cmd")]:
-        (root / filename).write_text('@echo off\ncd /d "%~dp0"\npowershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0replay_session.ps1" -Mode '+mode+'\npause\n', encoding="ascii", newline="\r\n")
-for executable in ["kinoko_modern_gpu", "kinoko_gpu_transfer_contract"]:
-    os.chmod(root / (executable+suffix), 0o755)
-for diagnostic in [False, True]:
+        (root / filename).write_text(
+            '@echo off\ncd /d "%~dp0"\n'
+            f'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0replay_session.ps1" -Mode {mode}\n'
+            'pause\n', encoding="ascii", newline="\r\n")
+
+for trace, filename in enumerate(launchers):
+    launcher = root / filename
     if windows:
-        launcher = root / ("run-with-diagnostics.cmd" if diagnostic else "launch.cmd")
-        content = '@echo off\nsetlocal\ncd /d "%~dp0"\n'
-        content += 'set "KINOKO_TRACE='+('1' if diagnostic else '0')+'"\n'
-        content += 'set "KINOKO_TRACE_VERBOSE=0"\nset "KINOKO_TRACE_FILTER="\n'
-        content += 'kinoko_modern_gpu.exe %*\n'
+        content = (
+            '@echo off\nsetlocal\ncd /d "%~dp0"\n'
+            f'set "KINOKO_TRACE={trace}"\n'
+            'set "KINOKO_TRACE_VERBOSE=0"\nset "KINOKO_TRACE_FILTER="\n'
+            'kinoko_modern_gpu.exe %*\n'
+        )
     else:
-        extension_launcher = ".command" if args.platform == "macos-universal" else ".sh"
-        launcher = root / (("Diagnose" if diagnostic else "Launch")+extension_launcher if args.platform == "macos-universal" else ("diagnose.sh" if diagnostic else "launch.sh"))
-        content = '#!/bin/sh\ncd -- "$(dirname -- "$0")" || exit 1\n'
-        content += 'export KINOKO_TRACE='+('1' if diagnostic else '0')+'\n'
-        content += 'export KINOKO_TRACE_VERBOSE=0\nunset KINOKO_TRACE_FILTER\nexec ./kinoko_modern_gpu "$@"\n'
+        content = (
+            '#!/bin/sh\ncd -- "$(dirname -- "$0")" || exit 1\n'
+            f'export KINOKO_TRACE={trace}\n'
+            'export KINOKO_TRACE_VERBOSE=0\nunset KINOKO_TRACE_FILTER\n'
+            'exec ./kinoko_modern_gpu "$@"\n'
+        )
     launcher.write_text(content, encoding="utf-8", newline="\r\n" if windows else "\n")
     os.chmod(launcher, 0o755)
+
+
 (root / "README.txt").write_text(
     "6kinoko-modern / " + args.platform + "\nSource: " + revision + "\n\n"
     "Copy your original 6kinoko_a.dat, 6kinoko_b.dat and 6kinoko_c.dat into this folder, beside kinoko_modern_gpu.\n"
@@ -88,18 +121,16 @@ for path in sorted(root.rglob("*")):
     if path.is_file():
         manifest["files"][path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
 (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-archive = args.output / (name + archive_suffix)
 if windows:
-    with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as output:
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as output:
         for path in sorted(root.rglob("*")):
-            if path.is_file(): output.write(path,Path(name)/path.relative_to(root))
+            if path.is_file():
+                output.write(path, Path(name) / path.relative_to(root))
 else:
     def modes(info):
         # Preserve executable permissions even when packaging on Windows.
-        info.mode = 0o755 if info.isdir() or Path(info.name).name in [
-            "kinoko_modern_gpu", "kinoko_gpu_transfer_contract", "launch.sh",
-            "diagnose.sh", "Launch.command", "Diagnose.command"] else 0o644
+        info.mode = 0o755 if info.isdir() or Path(info.name).name in (*executables, *launchers) else 0o644
         return info
-    with tarfile.open(archive, "w:gz") as output:
+    with tarfile.open(archive, "x:gz") as output:
         output.add(root, arcname=name, filter=modes)
 print(archive)
