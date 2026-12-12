@@ -751,6 +751,13 @@ add_executable(kinoko_stage_owner_contract
 target_include_directories(kinoko_stage_owner_contract PRIVATE include "${KINOKO_SQUIRREL2_ROOT}/include")
 target_compile_options(kinoko_stage_owner_contract PRIVATE /O2)
 add_test(NAME stage_owner_contract COMMAND kinoko_stage_owner_contract)
+
+add_executable(kinoko_act_runtime_owner_contract tests/act_runtime_owner_contract.cpp tests/allocation_failure.cpp
+    src/reconstructed/act_runtime_lifecycle.cpp)
+target_include_directories(kinoko_act_runtime_owner_contract PRIVATE include
+    "${KINOKO_SQUIRREL2_ROOT}/include" "${KINOKO_SQUIRREL2_ROOT}/squirrel")
+target_link_libraries(kinoko_act_runtime_owner_contract PRIVATE kinoko_squirrel_cpp_vm kinoko_legacy_string)
+add_test(NAME act_runtime_owner_contract COMMAND kinoko_act_runtime_owner_contract)
 # This is the real CFileReader + ACT payload + source/runtime/cleanup path.
 # Its generated ACT fixture needs neither DAT files nor graphics/VM startup.
 
@@ -936,7 +943,7 @@ add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 kinoko_add_compatibility_contracts(
     script_callback_status string_atlas input_device act_key_clone act_association map_chip_cache collision_support
     pat_animation audio_runtime act_callback_ownership squirrel_source_vm game_script sqrat_object
-    act_document_optimized act_resource_pass stage_owner map_manager map_activation
+    act_document_optimized act_resource_pass act_runtime_owner stage_owner map_manager map_activation map_loading
 )
 # This Windows-only fixture runs in PowerShell, without a corresponding binary.
 set_tests_properties(replay_session_contract PROPERTIES LABELS compatibility)
@@ -964,6 +971,7 @@ set(KINOKO_TOOL_TARGETS
     kinoko_act_resource_pass_contract
     kinoko_act_association_contract
     kinoko_stage_owner_contract
+    kinoko_act_runtime_owner_contract
     kinoko_act_document_contract
     kinoko_boost_control_contract
     kinoko_upstream_bindings_contract kinoko_sprite_rect_contract

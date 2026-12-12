@@ -8,9 +8,9 @@
 extern "C" {
 #endif
 
-/* 44FDE0: initialize fresh caller-owned 192-byte Win32 runtime storage.
+/* Initialize fresh caller-owned storage sized for the native RuntimeRecord.
    The holder is borrowed; initialization neither clones nor loads a document.
-   On C++ constructor failure the caller still owns the raw storage. */
+   On allocation failure return null and leave the caller's storage untouched. */
 KinokoActRuntime *kinoko_act_runtime_initialize(
     KinokoActRuntime *storage, KinokoActSourceHolder *source_holder);
 /* Dispose members, but do not free the caller-owned runtime storage.
