@@ -50,6 +50,12 @@ for($iteration=1;$iteration -le $Iterations;$iteration++){
     $output=Join-Path $run 'output.krec';$status=Join-Path $run 'replay-status.txt'
     $start=[Diagnostics.ProcessStartInfo]::new($Executable)
     $start.UseShellExecute=$false;$start.WorkingDirectory=Split-Path $Executable
+    foreach ($name in 'KINOKO_MOD_CATALOG', 'KINOKO_MOD_STAGE', 'KINOKO_REPLAY_MODE') {
+        [void]$start.Environment.Remove($name)
+    }
+    if ($start.Environment.ContainsKey('KINOKO_REPLAY_DETAILS')) {
+        $start.Environment['KINOKO_REPLAY_DETAILS'] = Join-Path $run 'replay-details.log'
+    }
     $start.Environment['KINOKO_TAS_PROFILE']='1';$start.Environment['KINOKO_TRACE']='0'
     foreach($arg in @('--save-dir',$saves,'--replay',$Replay,'--replay-status',$status,'--replay-identity',$identity,'--tas-dir',$bridge,'--tas-output',$output)){$start.ArgumentList.Add($arg)}
     $process=[Diagnostics.Process]::Start($start)
