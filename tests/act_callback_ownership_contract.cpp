@@ -1,5 +1,6 @@
 #include "kinoko/act_layer_storage.hpp"
 #include "kinoko/act_host.h"
+#include "kinoko/act_runtime.h"
 #include "kinoko/act_layer_lifecycle.h"
 #include "kinoko/legacy_method_entries.h"
 #include "kinoko/actor_lifecycle.h"
@@ -26,6 +27,9 @@ const KinokoActHostSymbols* kinoko_act_host_symbols() {
     static const KinokoActHostSymbols symbols{};
     return &symbols;
 }
+// No script is registered and both lists are empty in this layer fixture.
+void kinoko_forget_act_script(void*) {}
+void kinoko_destroy_cact_key(void*) { std::abort(); }
 // Host ports linked by script_callbacks.cpp; this fixture does not start the game.
 int32_t kinoko_actor_user_key_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
 int32_t kinoko_actor_step_key_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
