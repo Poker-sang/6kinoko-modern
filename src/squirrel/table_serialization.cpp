@@ -48,27 +48,28 @@ struct TableStream {
     void publish(int32_t *legacy) const noexcept {
         if (legacy) std::memcpy(reinterpret_cast<unsigned char*>(legacy) + offsetof(StreamPrefix, position), &position, sizeof(position));
     }
-    bool transfer(void *bytes, uint32_t size, bool write) noexcept {
-        if (!buffer || (!bytes && size) || position < 0 || limit < position ||
-            size > static_cast<uint32_t>(limit - position)) return false;
-        if (size) {
-            if (write) std::memcpy(buffer + position, bytes, size);
-            else std::memcpy(bytes, buffer + position, size);
-            position += static_cast<int32_t>(size);
-        }
-        return true;
+    unsigned char* take(uint32_t size) noexcept {
+        if (!buffer || position < 0 || limit < position ||
+            size > static_cast<uint32_t>(limit - position)) return nullptr;
+        auto* start = buffer + position;
+        position += static_cast<int32_t>(size);
+        return start;
     }
     template<class T> bool read(T &value) noexcept {
-        return transfer(&value, sizeof(value), false);
+        const auto* data = take(sizeof(value));
+        if (!data) return false;
+        std::memcpy(&value, data, sizeof(value));
+        return true;
     }
     template<class T> bool write(const T &value) noexcept {
-        return transfer(const_cast<T *>(&value), sizeof(value), true);
-    }
-    bool read_bytes(void *bytes, uint32_t size) noexcept {
-        return transfer(bytes, size, false);
+        return write_bytes(&value, sizeof(value));
     }
     bool write_bytes(const void *bytes, uint32_t size) noexcept {
-        return transfer(const_cast<void *>(bytes), size, true);
+        if (!bytes && size) return false;
+        auto* destination = take(size);
+        if (!destination) return false;
+        if (size) std::memcpy(destination, bytes, size);
+        return true;
     }
 };
 
@@ -96,11 +97,9 @@ static_assert(sizeof(Object) == sizeof(kinoko::script::ObjectStorage));
 bool read_string(TableStream &stream, Object &object) {
     uint32_t length = 0;
     if (!stream.read(length) || length > kMaximumString) return false;
-    auto text = std::unique_ptr<char, decltype(&std::free)>(
-        static_cast<char *>(std::malloc(static_cast<size_t>(length) + 1)), &std::free);
-    if (!text || !stream.read_bytes(text.get(), length)) return false;
-    text.get()[length] = 0;
-    return kinoko_squirrel_object_from_string(object.raw(), text.get(), length) != 0;
+    // The VM bridge copies the bounded span and handles embedded NULs itself.
+    const auto* text = reinterpret_cast<const char*>(stream.take(length));
+    return text && kinoko_squirrel_object_from_string(object.raw(), text, length) != 0;
 }
 
 bool write_string(TableStream &stream, Object &object) {

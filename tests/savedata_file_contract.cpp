@@ -328,6 +328,8 @@ int main() {
         field(raw,OT_INTEGER,"minimum"); word(raw,0x80000000);
         word(raw,OT_INTEGER); word(raw,OT_INTEGER); word(raw,uint32_t(-3)); word(raw,uint32_t(-17));
         field(raw,OT_STRING,"text"); text(raw,"fixture");
+        field(raw, OT_STRING, "empty"); text(raw, "");
+        field(raw, OT_STRING, "embedded"); word(raw, 3); raw.insert(raw.end(), {'a', 0, 'b'});
         field(raw,OT_TABLE,"nested"); field(raw,OT_INTEGER,"n"); word(raw,42); word(raw,OT_NULL);
         field(raw,OT_ARRAY,"array"); word(raw,3);
         word(raw,OT_INTEGER); word(raw,OT_INTEGER); word(raw,0); word(raw,uint32_t(-9));
@@ -335,6 +337,7 @@ int main() {
         word(raw,OT_NULL); word(raw,OT_NULL);
         encoded_fixture(golden,raw);
         require(file_call(vm,golden,"golden",false),"load independent wire fixture");
+        evaluate(vm, R"sq(assert(golden.empty == "" && golden.embedded == "a");)sq");
         evaluate(vm,"assert(golden[-3]==-17 && golden.minimum==-2147483647-1 && golden.negative_real==-1.25); assert(golden.flag && golden.real==1.25 && golden.text==\"fixture\"); assert(golden.nested.n==42); assert(golden.array.len()==3 && golden.array[0]==-9 && golden.array[1]==null && golden.array[2]==false);");
         // Buffer exhaustion must leave the prior save intact.
         const auto previous_save = read_bytes(saved);
@@ -358,6 +361,12 @@ int main() {
         require(!file_call(vm,bad,"blank",false),"short encoded payload fails");
         raw.clear(); word(raw,OT_INTEGER); // Missing key tag/value, valid compressed envelope.
         encoded_fixture(bad,raw); require(!file_call(vm,bad,"blank",false),"truncated table fails");
+        raw.clear();
+        field(raw, OT_STRING, "short");
+        word(raw, 0x1000000);
+        raw.push_back('x');
+        encoded_fixture(bad, raw);
+        require(!file_call(vm, bad, "blank", false), "reject maximum-length string with a short payload");
         const auto isolated=retained_fixture("save-directory")/std::filesystem::u8path(u8"独立 saves");
         std::string argument=isolated.u8string(), option="--save-dir", program="contract", error;
         char* args[]={program.data(),option.data(),argument.data()};
