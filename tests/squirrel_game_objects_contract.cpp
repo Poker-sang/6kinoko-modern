@@ -1,12 +1,20 @@
-#include "kinoko/act_resource_records.hpp"
+#include "kinoko/act_host.h"
 #include "kinoko/act_layer_storage.hpp"
+#include "kinoko/act_mesh.hpp"
+#include "kinoko/act_resource_records.hpp"
+#include "kinoko/act_runtime.h"
+#include "kinoko/act_texture_resource.hpp"
+#include "kinoko/map_chip_cache.hpp"
+#include "kinoko/map_render.h"
 #include "kinoko/script_callbacks.h"
 #include "kinoko/script_file.h"
 #include "kinoko/squirrel_game_objects.h"
 #include "kinoko/squirrel_host_compat.h"
+#include "kinoko/squirrel_pair.hpp"
 #include "kinoko/sqrat_object_bridge.h"
 #include "squirrel_bridge_test_support.hpp"
 #include <cstdlib>
+#include <memory>
 #include <vector>
 
 static_assert(!noexcept(kinoko_script_load_file(nullptr, nullptr)), "SqPlus file load may throw across C linkage");
@@ -23,6 +31,22 @@ void kinoko_trace(const char*) {}
 void kinoko_trace_i32(const char*, int32_t) {}
 void kinoko_trace_squirrel_name(const char*, int32_t) {}
 void kinoko_host_free_allocation(int32_t* value) { std::free(value); }
+int32_t kinoko_resource2d_class_pair[sizeof(HSQOBJECT) / sizeof(int32_t)] = {OT_NULL};
+const KinokoActHostSymbols* kinoko_act_host_symbols() {
+    static const KinokoActHostSymbols symbols{};
+    return &symbols;
+}
+kinoko_mcd_data* kinoko_map_cached_chip_data(KinokoActLayout*) { return nullptr; }
+kinoko_mcd_data* kinoko_map_query_chip_data(KinokoActLayout*) { return nullptr; }
+}
+// Unused methods referenced by the chip and mesh class registrations.
+namespace kinoko::map {
+void prepare_placements(KinokoActLayout*) {}
+bool set_chip_rectangle(KinokoActLayout*, int32_t, int16_t, int16_t, int16_t, int16_t) { return false; }
+}
+namespace kinoko::mesh {
+const void* resource_methods() { static int tag; return &tag; }
+int32_t replace_texture(Resource*, const char*, KinokoActResource*) { return 0; }
 }
 namespace {
 using namespace bridge_test;
@@ -77,6 +101,102 @@ void constructors(HSQUIRRELVM vm) {
     top(vm,base,"nonpublishing newslot path balances stack");
     erase_slot(vm,parent,"bound"); require(releases==before,"external bound handle survives slot deletion");
     destroy(bound); destroy(unbound); require(releases==before+2,"instances release exactly once");
+}
+struct ChipLookup {
+    kinoko::map::LayoutRecord layout{};
+    kinoko::map::PlacementBuffer next_placements{};
+    kinoko::act::ChipResource resource;
+    std::shared_ptr<kinoko_mcd_data> next_data;
+    int calls = 0;
+};
+SQInteger reload_on_lookup(HSQUIRRELVM vm) {
+    SQUserPointer capture = nullptr;
+    if (SQ_FAILED(sq_getuserpointer(vm, -1, &capture))) return sq_throwerror(vm, "missing lookup fixture");
+    auto& lookup = *static_cast<ChipLookup*>(capture);
+    const auto key = get_string(vm, 2);
+    ++lookup.calls;
+    if (key == "ChipLayout") lookup.layout.placements = lookup.next_placements;
+    else if (key == "ChipInfo") lookup.resource.data = lookup.next_data;
+    else return sq_throwerror(vm, "unexpected class lookup");
+    return SQ_SUCCEEDED(sq_newclass(vm, SQFalse)) ? 1 : SQ_ERROR;
+}
+void chip_views(HSQUIRRELVM vm) {
+    Top restore(vm);
+    ChipLookup lookup;
+    sq_pushroottable(vm);
+    sq_newtable(vm);
+    sq_pushstring(vm, "_get", -1);
+    sq_pushuserpointer(vm, &lookup);
+    sq_newclosure(vm, reload_on_lookup, 1);
+    require(SQ_SUCCEEDED(sq_newslot(vm, -3, SQFalse)), "install chip class lookup");
+    require(SQ_SUCCEEDED(sq_setdelegate(vm, -2)), "delegate chip class lookup");
+    const auto query = [vm](SQFUNCTION method, void* owner, SQInteger key) -> void* {
+        Top restore(vm);
+        sq_newclosure(vm, method, 0);
+        require(SQ_SUCCEEDED(sq_newclass(vm, SQFalse)) && SQ_SUCCEEDED(sq_createinstance(vm, -1)),
+                "make chip query receiver");
+        sq_remove(vm, -2);
+        require(SQ_SUCCEEDED(sq_setinstanceup(vm, -1, owner)), "bind chip query receiver");
+        sq_pushinteger(vm, key);
+        require(SQ_SUCCEEDED(kinoko_sq_call(vm, 2, SQTrue, SQFalse)), "call chip query");
+        if (sq_gettype(vm, -1) == OT_NULL) return nullptr;
+        SQUserPointer result = nullptr;
+        require(SQ_SUCCEEDED(sq_getinstanceup(vm, -1, &result, nullptr)) && result, "bound chip view");
+        return result;
+    };
+    kinoko::map::Placement initial[2]{}, replacement[2]{};
+    lookup.layout.placements = {initial, initial + 2, nullptr};
+    lookup.next_placements = {replacement, replacement + 2, nullptr};
+    require(!query(kinoko_map_get_chip_layout, &lookup.layout, 2) && !lookup.calls,
+            "out-of-range placement skips script lookup");
+    require(query(kinoko_map_get_chip_layout, &lookup.layout, 1) == replacement + 1,
+            "placement comes from the replacement buffer");
+    lookup.next_placements.end = replacement + 1;
+    require(!query(kinoko_map_get_chip_layout, &lookup.layout, 1), "shortened layout returns null");
+
+    kinoko_mcd_chip before[] = {{7}}, after[] = {{3}, {7}}, reloaded[] = {{5}, {7}};
+    lookup.resource.data = std::make_shared<kinoko_mcd_data>();
+    lookup.resource.data->chip_count = 1;
+    require(!query(kinoko_resource_get_chip_info, &lookup.resource, 7) && lookup.calls == 2,
+            "missing chip storage skips script lookup");
+    lookup.resource.data->chips = before;
+    lookup.next_data = std::make_shared<kinoko_mcd_data>(kinoko_mcd_data{2, after});
+    require(query(kinoko_resource_get_chip_info, &lookup.resource, 7) == after[1].bytes,
+            "reloaded chip follows its ID to a new index");
+    lookup.next_data = std::make_shared<kinoko_mcd_data>(kinoko_mcd_data{2, reloaded});
+    require(query(kinoko_resource_get_chip_info, &lookup.resource, 7) == reloaded[1].bytes,
+            "unchanged chip index still uses the new storage");
+    lookup.next_data.reset();
+    require(!query(kinoko_resource_get_chip_info, &lookup.resource, 7), "unloaded chip returns null");
+    sq_pushnull(vm);
+    require(SQ_SUCCEEDED(sq_setdelegate(vm, -2)), "remove chip lookup delegate");
+}
+void resource_class_cache(HSQUIRRELVM vm) {
+    Top restore(vm);
+    kinoko::act::TextureResource texture;
+    texture.methods = &texture;
+    Pair result(vm);
+    sq_pushinteger(vm, 42);
+    result.capture();
+    const auto unchanged = result.words;
+    const auto get_class = [&] {
+        return kinoko_get_act_resource_class(vm, reinterpret_cast<KinokoActResource*>(&texture), result.data());
+    };
+    auto* cache = kinoko_resource2d_class_pair;
+    require(kinoko_sqrat_new_table(vm, cache), "non-class cache fixture");
+    require(!get_class() && result.words == unchanged, "non-class preserves output");
+    auto table = kinoko::script::pair::read(cache);
+    require(sq_release(vm, &table) == SQTrue, "rejected table has no extra external reference");
+    kinoko::script::pair::write(cache, kinoko::script::borrowed_value(OT_CLASS, 0));
+    require(!get_class() && result.words == unchanged, "empty class preserves output");
+    kinoko::script::pair::reset(cache);
+    require(kinoko_sqrat_new_class(vm, cache), "resource class fixture");
+    auto klass = kinoko::script::pair::read(cache);
+    require(get_class() && result.get()._type == OT_CLASS && result.get()._unVal.pClass == klass._unVal.pClass,
+            "cache returns the same resource class");
+    kinoko_sqrat_release_pair(vm, cache);
+    require(sq_release(vm, &klass) == SQTrue, "result owns one external reference after clearing cache");
+    result.write(empty());
 }
 void resource_roots(HSQUIRRELVM vm) {
     Top restore(vm);
@@ -269,7 +389,8 @@ int main() {
         for(int pass=0;pass<8;++pass) {
             Machine machine; auto vm=machine.get();
             kinoko_primary_vm = vm; receiver = vm; kinoko_sq_set_context_exchange(exchange_vm);
-            constructors(vm); resource_roots(vm); callbacks(vm); embedded(vm); values(vm); callback_call(vm); text_scripts(vm);
+            constructors(vm); chip_views(vm); resource_class_cache(vm); resource_roots(vm);
+            callbacks(vm); embedded(vm); values(vm); callback_call(vm); text_scripts(vm);
             sq_newthread(vm,64); HSQUIRRELVM child=nullptr; sq_getthread(vm,-1,&child);
             embedded(child); callbacks(child);
             require(kinoko_primary_vm==vm,"child execution restores host VM");

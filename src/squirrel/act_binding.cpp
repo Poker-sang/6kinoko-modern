@@ -1138,12 +1138,13 @@ intptr_t kinoko_map_get_chip_layout(SQVM* vm) {
         sq_pushnull(vm);
         return 1;
     }
-    const auto placements = kinoko::map::LayoutView(layout).get(&kinoko::map::LayoutRecord::placements);
     kinoko::act::ScriptRoot root(vm);
     if (!root) return 0;
     LocalScriptObject klass(vm), instance(vm);
-    if (get_pair(root.get(), "ChipLayout", klass.data()) &&
-        kinoko_create_unbound_instance(vm, klass.data(), placements.begin + index, instance.data()))
+    // A scripted _get can replace or shorten the placement buffer.
+    auto* placement = get_pair(root.get(), "ChipLayout", klass.data())
+        ? kinoko::map::placement_at(layout, index) : nullptr;
+    if (placement && kinoko_create_unbound_instance(vm, klass.data(), placement, instance.data()))
         sq_pushobject(vm, kinoko::script::pair::read(instance.data()));
     else
         sq_pushnull(vm);
@@ -1386,18 +1387,26 @@ intptr_t kinoko_resource_get_chip_info(SQVM* vm) {
     int32_t id = 0;
     auto* resource = native_instance_argument<KinokoActResource>(vm, &id);
     if (!resource) return 0;
-    auto* chip = kinoko_mcd_find_chip(kinoko::act::chip_resource(resource).data.get(), static_cast<uint32_t>(id));
-    if (!chip) {
+    const auto key = static_cast<uint32_t>(id);
+    const auto& data = kinoko::act::chip_resource(resource).data;
+    const auto* found = data && data->chips ? kinoko_mcd_find_chip(data.get(), key) : nullptr;
+    if (!found) {
         sq_pushnull(vm);
         return 1;
     }
+    const auto index = static_cast<uint32_t>(found - data->chips);
     kinoko::act::ScriptRoot root(vm);
     LocalScriptObject instance(vm), klass(vm);
-    if (root && get_pair(root.get(), "ChipInfo", klass.data()) &&
-        kinoko_create_unbound_instance(vm, klass.data(), chip->bytes, instance.data()))
-        sq_pushobject(vm, kinoko::script::pair::read(instance.data()));
-    else
-        sq_pushnull(vm);
+    // _get may reload the shared data. Reuse only the index if the ID still matches.
+    if (root && get_pair(root.get(), "ChipInfo", klass.data()) && data && data->chips) {
+        auto* chip = index < data->chip_count && data->chips[index].chip_id == key
+            ? &data->chips[index] : kinoko_mcd_find_chip(data.get(), key);
+        if (chip && kinoko_create_unbound_instance(vm, klass.data(), chip->bytes, instance.data())) {
+            sq_pushobject(vm, kinoko::script::pair::read(instance.data()));
+            return 1;
+        }
+    }
+    sq_pushnull(vm);
     return 1;
 }
 
@@ -1475,9 +1484,11 @@ int32_t kinoko_get_act_resource_class(SQVM* vm, KinokoActResource* resource, int
     const auto* methods = kinoko::memory::load<const void*>(resource);
     const bool mesh = methods == kinoko::mesh::resource_methods();
     if (!mesh && methods != kinoko_act_host_symbols()->chip_resource_vtable) {
+        if (kinoko_resource2d_class_pair[0] != OT_CLASS || !pair_data(kinoko_resource2d_class_pair))
+            return 0;
         copy_pair(out, kinoko_resource2d_class_pair);
         kinoko_sqrat_retain_pair(vm, out);
-        return out[0] == OT_CLASS;
+        return 1;
     }
     kinoko::act::ScriptRoot root(vm);
     if (!root) return 0;
