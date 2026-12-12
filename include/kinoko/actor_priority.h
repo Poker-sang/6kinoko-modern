@@ -5,6 +5,7 @@ typedef struct KinokoActor KinokoActor;
 extern "C" {
 #endif
 void *kinoko_actor_priority_insert(void *index, KinokoActor *actor);
+void kinoko_actor_priority_reindex(void *index, void *entry, int32_t priority);
 void kinoko_actor_priority_erase(void *index, void *entry);
 void *kinoko_actor_priority_first(void *index);
 void *kinoko_actor_priority_next(void *index, void *entry);

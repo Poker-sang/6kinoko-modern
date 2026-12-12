@@ -35,6 +35,7 @@ int32_t __fastcall retire_pool(KinokoActorPool *,void *,uint32_t handle) {
     if (observe_retirement) {
         retirement_counts.push_back(manager.iteration_count);
         require(manager.iteration.begin[3]==actor_at(2));
+        require(!actors[2].priority_entry);
     }
     if (insert_during_clear && handle==1) {
         actors[5].owner_references=1; actors[5].priority=1;
@@ -137,7 +138,7 @@ int main() {
     const auto old_end=layers[3].end;
     CHECK(kinoko_actor_manager_refresh(receiver())==0 && manager.cleanup_pending);
     CHECK(layers[3].end==old_end); // empty refresh does not publish new ranges
-    actors[0].priority_entry=nullptr;
+    CHECK(!actors[0].priority_entry && !actors[1].priority_entry);
     actors[0].owner_references=1; actors[0].priority=0;
     CHECK(kinoko_actor_manager_reindex(receiver(),actor_at(0)));
     layers[0].begin=17;
@@ -154,7 +155,8 @@ int main() {
     CHECK(retired.back()==1 && retired.size()==7); // 463CB6 failure cleanup
     // Restart from inside update stops this frame's remaining actor work.
     mutate=false; clear_during_tick=true; steps.clear(); motions.clear();
-    actors[0].priority_entry=nullptr; actors[0].owner_references=1;
+    CHECK(!actors[0].priority_entry);
+    actors[0].owner_references=1;
     actors[0].update_group=1; manager.update_mask=1;
     CHECK(kinoko_actor_manager_reindex(receiver(),actor_at(0)));
     CHECK(kinoko_actor_manager_update(receiver(),nullptr)==0);
@@ -179,4 +181,5 @@ int main() {
     CHECK(actors[1].owner_references == 1 && !actors[2].owner_references);
     CHECK(retired.size() == before_delete + 1 && retired.back() == 3);
     std::puts("PASS: priority partitions, stable reinsertion, callback masks, deferred ownership and creation failure");
+    return 0;
 }
