@@ -16,12 +16,7 @@ void kinoko_trace_squirrel_name(const char* message, int32_t name);
 
 namespace {
 using namespace kinoko::script;
-inline SQVM*& current_vm_storage = kinoko_primary_vm;
-HSQUIRRELVM current_vm() noexcept { return reinterpret_cast<HSQUIRRELVM>(current_vm_storage); }
-int32_t pop(HSQUIRRELVM vm, SQInteger count = 1) {
-    // Keep the embedding's existing underflow guard; ownership is source Pop.
-    return ((int32_t)(uintptr_t)kinoko_sq_pop(vm, count));
-}
+HSQUIRRELVM current_vm() noexcept { return kinoko_primary_vm; }
 void cannot_release(ObjectView object) {
     const auto value = object.value();
     if (value._type != OT_NULL && data_bits(value))
@@ -225,10 +220,10 @@ extern "C" int32_t kinoko_sqplus_object_next(int32_t* key, int32_t* value) {
     if (SQ_FAILED(sq_next(vm, -2))) return 0;
     ObjectView(key).capture(vm, -2);
     ObjectView(value).capture(vm, -1);
-    pop(vm, 2); // Leave container and iterator for the next call.
+    kinoko_sq_pop(vm, 2); // Leave container and iterator for the next call.
     return 1;
 }
-extern "C" int32_t kinoko_sqplus_object_end_iteration(void) { return pop(current_vm(), 2); }
+extern "C" SQVM* kinoko_sqplus_object_end_iteration(void) { return kinoko_sq_pop(current_vm(), 2); }
 extern "C" int32_t kinoko_sqplus_object_typetag(void * object, void** tag) {
     static int trace_count;
     if (!object || !tag) return 0;
@@ -291,7 +286,7 @@ extern "C" void * kinoko_sqplus_object_assign_thread(void * object, struct SQVM 
     destination.release(current_vm());
     kinoko_trace_i32("4a9e30:gvm-after-release", diagnostic_address(current_vm()));
     destination.write(result);
-    pop(current_vm());
+    kinoko_sq_pop(current_vm(), 1);
     kinoko_trace_i32("4a9e30:gvm-after-pop", diagnostic_address(current_vm()));
     return object;
 }

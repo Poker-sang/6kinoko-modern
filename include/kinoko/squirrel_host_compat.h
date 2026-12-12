@@ -37,7 +37,7 @@ int32_t  kinoko_sqplus_object_set_instance(void * object, void * native_pointer)
 int32_t  kinoko_sqplus_object_begin_iteration(void * object);
 int32_t  kinoko_sqplus_object_next(int32_t* key, int32_t* value);
 int32_t  kinoko_sqplus_object_typetag(void * object, void** tag);
-int32_t  kinoko_sqplus_object_end_iteration(void);
+struct SQVM* kinoko_sqplus_object_end_iteration(void);
 void*  kinoko_sqplus_object_destroy(void * object);
 void * kinoko_sqplus_object_assign_thread(void * object, struct SQVM * thread);
 int32_t  kinoko_sqplus_object_set_delegate(void * object, const void * delegate);
