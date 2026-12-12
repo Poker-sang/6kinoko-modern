@@ -114,11 +114,10 @@ HSQOBJECT integer(SQInteger value) { HSQOBJECT o; o._type = OT_INTEGER; o._unVal
 HSQOBJECT boolean(int32_t value) { HSQOBJECT o; o._type = OT_BOOL; o._unVal.nInteger = value != 0; return o; }
 }
 
-extern "C" void kinoko_sqrat_trim_stack(struct SQVM * id, int32_t base) {
-    if (!id) return;
-    auto vm = static_cast<SQVM *>(id);
+extern "C" void kinoko_sqrat_trim_stack(SQVM* vm, intptr_t base) {
+    if (!vm || base < 0) return;
     const SQInteger top = sq_gettop(vm);
-    if (top > base) ((int32_t)(uintptr_t)kinoko_sq_pop(id, top - base));
+    if (top > base) sq_pop(vm, top - base);
 }
 extern "C" void * kinoko_sqrat_root_construct(void * storage, struct SQVM * id) {
     if (!storage || !id) return 0;

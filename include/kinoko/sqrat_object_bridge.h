@@ -16,7 +16,7 @@ const void* kinoko_sqrat_root_vtable(void);
 void * __fastcall kinoko_sqrat_copy_object(void * receiver, void *unused, void * output);
 void * __fastcall kinoko_sqrat_object_reference(void * receiver, void *unused);
 void * __fastcall kinoko_sqrat_delete_object(void * receiver, void *unused, int32_t flags);
-void  kinoko_sqrat_trim_stack(struct SQVM * vm, int32_t base);
+void kinoko_sqrat_trim_stack(struct SQVM* vm, intptr_t base);
 void * kinoko_sqrat_root_construct(void * object_ptr, struct SQVM * vm);
 void  kinoko_sqrat_object_release(void * object_ptr);
 int32_t  kinoko_sqrat_get(void * object_ptr, const char *name, void * out_ptr);

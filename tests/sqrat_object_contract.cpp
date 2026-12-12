@@ -8,6 +8,7 @@ extern "C" {
 char kinoko_sqrat_trace_enabled = 0;
 const void* kinoko_sqrat_object_vtable(void) { static const int identity = 1; return &identity; }
 const void* kinoko_sqrat_root_vtable(void) { static const int identity = 2; return &identity; }
+void kinoko_trace(const char*) {}
 void kinoko_trace_i32(const char*, int32_t) {}
 void kinoko_trace_squirrel_name(const char*, int32_t) {}
 }
@@ -116,7 +117,15 @@ void ownership(HSQUIRRELVM vm) {
     top(vm, base, "ownership stack");
     // A depleted stack must not be padded out by the recovered trim helper.
     kinoko_sqrat_trim_stack(vm, base + 2); top(vm, base, "trim does not grow");
-    sq_pushinteger(vm, 123); kinoko_sqrat_trim_stack(vm, base); top(vm, base, "trim pops excess");
+    sq_pushinteger(vm, 123);
+    kinoko_sqrat_trim_stack(vm, -1);
+    top(vm, base + 1, "negative trim must not consume caller values");
+#if INTPTR_MAX > INT32_MAX
+    kinoko_sqrat_trim_stack(vm, intptr_t{1} << 32);
+    top(vm, base + 1, "wide trim base must not wrap to zero");
+#endif
+    kinoko_sqrat_trim_stack(vm, base);
+    top(vm, base, "trim pops excess");
 }
 void setters(HSQUIRRELVM vm) {
     Top restore(vm); const auto base = sq_gettop(vm);
@@ -136,11 +145,11 @@ void setters(HSQUIRRELVM vm) {
     // 2.2.2 sq_newslot on an instance returns SQ_OK without publishing a slot.
     // The old diagnostic readback triggered _get even though the setter did not.
     require(kinoko_sqrat_bind_int(vm, instance.data(), "pl", 42), "preserve instance newslot return");
-    auto receiver = borrowed(instance);
-    const kinoko::act::RootClass rejected(vm, &receiver, "NotAClassSlot");
+    auto instance_object = borrowed(instance);
+    const kinoko::act::RootClass rejected(vm, &instance_object, "NotAClassSlot");
     require(!rejected.valid() && !rejected.publish(), "do not cache a nonpublishing instance slot");
     instance.push();
-    require(!kinoko::script::binding::bind_method(vm, "pl", static_cast<void*>(&receiver), captured),
+    require(!kinoko::script::binding::bind_method(vm, "pl", static_cast<void*>(&instance_object), captured),
             "reject a method on an instance even when newslot would return success");
     top(vm, base + 1, "rejected method preserves receiver");
     sq_pop(vm, 1);
