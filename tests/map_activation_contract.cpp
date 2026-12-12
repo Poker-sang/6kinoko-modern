@@ -7,6 +7,7 @@
 #include "kinoko/squirrel_host_compat.h"
 #include "allocation_failure.hpp"
 #include "squirrel_bridge_test_support.hpp"
+#include <cstdlib>
 
 namespace {
 using namespace bridge_test;
@@ -35,6 +36,7 @@ extern "C" {
 SQVM* kinoko_primary_vm;
 KinokoRenderLayerMethods kinoko_map_render_layer_methods_storage{};
 const void* kinoko_squirrel_object_vtable() { static int identity; return &identity; }
+void kinoko_host_free_allocation(int32_t* allocation) { std::free(allocation); }
 void kinoko_trace(const char*) {}
 void kinoko_trace_i32(const char*, int32_t) {}
 void kinoko_trace_squirrel_name(const char*, int32_t) {}
