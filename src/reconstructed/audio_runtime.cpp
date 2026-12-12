@@ -1495,9 +1495,8 @@ int32_t kinoko_audio_start_workers(void) {
         return 0;
     }
     audio_workers.running.store(true);
-    audio_workers.update_thread.start(audio_update_worker, nullptr, Priority::time_critical);
-    audio_workers.loader_thread.start(audio_loader_worker);
-    if (!audio_workers.update_thread || !audio_workers.loader_thread) {
+    if (!audio_workers.update_thread.start(audio_update_worker, nullptr, Priority::time_critical) ||
+        !audio_workers.loader_thread.start(audio_loader_worker)) {
         audio_workers.stop_and_join();
         kinoko_trace("40a3d0:audio-threads-failed");
         return 0;

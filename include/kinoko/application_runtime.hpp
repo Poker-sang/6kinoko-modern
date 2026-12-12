@@ -53,16 +53,20 @@ struct State {
     kinoko::runtime::Thread game_thread, display_thread, retire_thread, load_thread;
     kinoko::runtime::EventOwner display_event, retire_event;
     std::recursive_mutex scene_lock;
-    std::atomic<bool> running{false};
+    std::atomic<bool> running{false}, scene_load_failed{false};
     Scene *scene = nullptr, *pending_scene = nullptr;
     int32_t requested_scene = 0, current_scene = -1;
-    uint32_t frame_count = 0, draw_count = 0, present_count = 0;
+    std::atomic<uint32_t> frame_count{0}, draw_count{0}, present_count{0};
     uint32_t statistics_time = 0;
     bool timer_period = false, input_initialized = false;
     bool graphics_initialized = false, renderer_initialized = false;
     bool constructed = false;
     State() = default;
-    bool is_running() { return running.load(); }
+    bool is_running() const noexcept { return running.load(); }
+    void fail_scene_load() noexcept {
+        scene_load_failed.store(true);
+        running.store(false);
+    }
     State(const State&) = delete;
     State& operator=(const State&) = delete;
 };

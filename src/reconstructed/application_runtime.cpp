@@ -27,6 +27,8 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <new>
 
 extern "C" {
 void kinoko_trace(const char*);
@@ -37,16 +39,17 @@ State state;
 namespace {
 using CriticalLock=kinoko::runtime::Lock;
 using namespace kinoko::runtime;
-void join(Thread& thread) {
-    if (!thread) return;
-    thread.reset();
+Scene* create_scene(Manager* manager, int32_t id) try {
+    return manager ? manager->methods->create_scene(manager, nullptr, id) : nullptr;
+} catch (const std::bad_alloc&) {
+    return nullptr;
 }
 unsigned long __stdcall load_scene_worker(void*) {
-    if (state.config.manager) {
-        auto* next = state.config.manager->methods->create_scene(
-            state.config.manager, nullptr, state.requested_scene);
+    if (auto* next = create_scene(state.config.manager, state.requested_scene)) {
         CriticalLock lock(&state.scene_lock);
         state.pending_scene = next;
+    } else {
+        state.fail_scene_load();
     }
     return 0;
 }
@@ -56,9 +59,9 @@ void update_statistics() {
     state.statistics_time += 1000;
     char title[256];
     std::snprintf(title, sizeof(title), "%s    Game:%uFPS    Draw:%u+%uFPS",
-        u8"魔理沙と６つのキノコ", state.frame_count, state.draw_count, state.present_count);
+        u8"魔理沙と６つのキノコ", state.frame_count.exchange(0), state.draw_count.exchange(0),
+        state.present_count.exchange(0));
     kinoko::platform::host().request_title(title);
-    state.frame_count = state.draw_count = state.present_count = 0;
 }
 unsigned long __stdcall game_loop(void*) {
     // This is a timer-registry borrow: unregister it, never close it separately.
@@ -94,9 +97,9 @@ unsigned long __stdcall game_worker(void*) {
 unsigned long __stdcall display_worker(void*) {
     while (state.is_running()) {
         if (state.config.separate_draw) {
-            if (state.scene_lock.try_lock()) {
-                if (state.scene && draw_frame() && kinoko_graphics_present()) ++state.draw_count;
-                state.scene_lock.unlock();
+            {
+                std::unique_lock lock(state.scene_lock, std::try_to_lock);
+                if (lock && state.scene && draw_frame() && kinoko_graphics_present()) ++state.draw_count;
             }
             wait(state.display_event.get(), 1);
         } else {
@@ -124,6 +127,7 @@ bool initialize(const Configuration& configuration) {
     state.timer_period = kinoko_clock_request_resolution()!=0;
     kinoko_seed_random(kinoko_clock_milliseconds());
     if (!configuration.show_cursor) SDL_HideCursor();
+    state.scene_load_failed.store(false);
     state.running.store(true);
     if (configuration.graphics) {
         if (!kinoko_graphics_create(configuration.width, configuration.height)) return false;
@@ -138,19 +142,16 @@ bool initialize(const Configuration& configuration) {
     if (configuration.transition) configuration.transition->methods->initialize(configuration.transition, nullptr);
     state.requested_scene = configuration.initial_scene;
     state.current_scene = -1;
-    state.pending_scene = configuration.manager
-        ? configuration.manager->methods->create_scene(configuration.manager, nullptr, configuration.initial_scene) : nullptr;
+    state.pending_scene = create_scene(configuration.manager, configuration.initial_scene);
+    if (configuration.manager && !state.pending_scene) return false;
     // Publish wake events before starting workers: shutdown must never signal a
     // null slot while its worker is just about to create and wait on that event.
     state.retire_event.reset(make_event());
     if (configuration.graphics) state.display_event.reset(make_event());
     if (!state.retire_event || (configuration.graphics && !state.display_event)) return false;
-    state.retire_thread.start(retire_worker,nullptr,Priority::low);
-    state.game_thread.start(game_worker);
-    if (configuration.graphics) {
-        state.display_thread.start(display_worker,nullptr,Priority::low);
-    }
-    return state.retire_thread && state.game_thread && (!configuration.graphics || state.display_thread);
+    if (!state.retire_thread.start(retire_worker, nullptr, Priority::low)) return false;
+    if (!state.game_thread.start(game_worker)) return false;
+    return !configuration.graphics || state.display_thread.start(display_worker, nullptr, Priority::low);
 }
 void message_loop() {
     while (state.is_running() && kinoko::platform::host().pump()) {
@@ -239,8 +240,8 @@ void update_frame() {
             else ++state.frame_count;
         }
         if (state.requested_scene != -1 && state.requested_scene != state.current_scene) {
-            join(state.load_thread);
-            state.load_thread.start(load_scene_worker);
+            state.load_thread.reset();
+            if (!state.load_thread.start(load_scene_worker)) state.fail_scene_load();
         }
     }
     kinoko_math_checkpoint("scene-done", 0);
@@ -266,18 +267,18 @@ extern "C" void kinoko_application_construct() {
     kinoko::application::state.constructed = true;
 }
 extern "C" int32_t kinoko_application_frame_count() {
-    return static_cast<int32_t>(kinoko::application::state.frame_count);
+    return static_cast<int32_t>(kinoko::application::state.frame_count.load());
 }
 extern "C" void kinoko_application_shutdown() {
     using namespace kinoko::application;
     state.running.store(false);
     kinoko::graphics::stop();
-    join(state.game_thread);
-    join(state.load_thread);
+    state.game_thread.reset();
+    state.load_thread.reset();
     if (state.retire_event) kinoko::runtime::signal(state.retire_event.get());
-    join(state.retire_thread);
+    state.retire_thread.reset();
     if (state.display_event) kinoko::runtime::signal(state.display_event.get());
-    join(state.display_thread);
+    state.display_thread.reset();
     kinoko_destroy_retired_scenes();
     state.retire_event.reset(); state.display_event.reset();
     {
@@ -369,7 +370,9 @@ extern "C" int kinoko_application_run(int show_command) {
 #endif
     kinoko::tas::shutdown();
     kinoko_application_shutdown();
-    const bool succeeded = kinoko_replay_finish(initialized);
+    const bool load_failed = state.scene_load_failed.load();
+    const bool succeeded = kinoko_replay_finish(initialized && !load_failed);
+    if (load_failed) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Error", "Cannot load scene.", platform.window());
 #ifdef _WIN32
     SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(sdl_window_proc));
 #endif
