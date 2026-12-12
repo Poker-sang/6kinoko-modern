@@ -3,9 +3,9 @@
 #include "kinoko/squirrel_host_compat.h"
 #include "kinoko/squirrel_source_runtime.h"
 #include "kinoko/method_entry.hpp"
+#include "kinoko/script_diagnostics.hpp"
 #include "kinoko/act_types.h"
 #include <array>
-
 
 extern "C" {
 extern char kinoko_sqrat_trace_enabled;
@@ -14,7 +14,6 @@ void kinoko_trace_i32(const char*, int32_t);
 
 namespace {
 using namespace kinoko::script;
-inline char& sqrat_trace_slot = kinoko_sqrat_trace_enabled;
 constexpr const char* argument_error = "Incorrect function argument";
 constexpr const char* conversion_error = "sq_get*() failed (type error)";
 int32_t error(HSQUIRRELVM vm, const char* message) {
@@ -71,9 +70,9 @@ void* target(HSQUIRRELVM vm) { return word(capture(vm, true)); }
 
 // These POD records are passed by value in the original Win32 ABI. The callee
 // CONSUMES their external handles, so they must not have an RAII destructor.
-ObjectStorage transfer(HSQUIRRELVM vm, HSQOBJECT value) {
+KinokoOwnedObjectWords transfer(HSQUIRRELVM vm, HSQOBJECT value) {
     sq_addref(vm, &value);
-    return {kinoko_squirrel_object_vtable(), value};
+    return {kinoko_squirrel_object_vtable(), static_cast<int32_t>(value._type), data_bits(value)};
 }
 template<class First>
 int32_t call_pair(HSQUIRRELVM vm, void* callback, First first,
@@ -81,23 +80,21 @@ int32_t call_pair(HSQUIRRELVM vm, void* callback, First first,
     // Match construction order as well as stack argument order.
     const auto environment_argument = transfer(vm, environment);
     const auto closure_argument = transfer(vm, closure);
-    reinterpret_cast<int32_t (__cdecl *)(First, ObjectStorage, ObjectStorage)>(callback)(first, closure_argument, environment_argument);
+    using Callback = int32_t (__cdecl *)(First, KinokoOwnedObjectWords, KinokoOwnedObjectWords);
+    reinterpret_cast<Callback>(callback)(first, closure_argument, environment_argument);
     return 0;
 }
-void kinoko_native_capture_receiver(HSQUIRRELVM vm, void** pair);
 using ExplicitReceiver = int32_t (*)(void*, void*, SQVM*, int32_t);
-int32_t kinoko_native_call_binding(SQVM* id, ExplicitReceiver invoke) {
+int32_t kinoko_native_call_binding(SQVM* vm, ExplicitReceiver invoke) {
     void* pair[2]{};
-    kinoko_native_capture_receiver(id, pair);
-    auto vm = id;
+    kinoko_native_capture_receiver_pair(vm, pair);
     if (!pair[0] || !pair[1]) return error(vm, "Invalid Instance Type");
-    return invoke(pair[0], word(pair[1]), id, 2);
+    return invoke(pair[0], word(pair[1]), vm, 2);
 }
-int32_t kinoko_native_property_dispatch(SQVM* id, bool write) {
-    auto vm = id;
+int32_t kinoko_native_property_dispatch(SQVM* vm, bool write) {
     // [instance, key, (value), captured lookup table]. Never index a short frame.
     if (!vm || sq_gettop(vm) < (write ? 4 : 3)) return error(vm, "Member Variable not found");
-    return upstream::sqrat_property_dispatch(vm, write, static_cast<SQBool>(sqrat_trace_slot),
+    return upstream::sqrat_property_dispatch(vm, write, static_cast<SQBool>(kinoko_sqrat_trace_enabled),
         [](HSQUIRRELVM machine, SQInteger count, SQBool result, SQBool raiseerror) -> SQRESULT {
             return kinoko_sq_call(machine, count, result, raiseerror);
         });
@@ -108,19 +105,12 @@ extern "C" intptr_t kinoko_native_property_set_callback(SQVM* vm) { return kinok
 
 extern "C" intptr_t kinoko_native_property_get_callback(SQVM* vm) { return kinoko_native_property_dispatch(vm, true); }
 
-namespace {
-int32_t kinoko_native_weakref(HSQUIRRELVM vm) {
+extern "C" intptr_t kinoko_native_class_weakref_callback(SQVM* vm) {
     if (!vm || sq_gettop(vm) < 1) return -1;
     return upstream::sqrat_weakref(vm);
 }
-}
-extern "C" intptr_t kinoko_native_class_weakref_callback(SQVM* id) {
-    return kinoko_native_weakref(id);
-}
 
-namespace {
-int32_t kinoko_native_invoke_integer_member(HSQUIRRELVM machine) {
-    auto vm=machine;
+extern "C" intptr_t kinoko_native_integer_member_callback(SQVM* vm) {
     if (!vm || sq_gettop(vm) < 3) return 0;
     const auto method = word(capture(vm, false));
     const auto self = native_self(vm);
@@ -129,33 +119,21 @@ int32_t kinoko_native_invoke_integer_member(HSQUIRRELVM machine) {
     kinoko::method::invoke<void>(self, method, static_cast<int32_t>(argument));
     return 0;
 }
-} // namespace
-extern "C" intptr_t kinoko_native_integer_member_callback(SQVM* id) {
-    return kinoko_native_invoke_integer_member(id);
-}
 
-namespace {
-int32_t kinoko_native_invoke_nullary_member(HSQUIRRELVM machine) {
-    auto vm=machine;
+extern "C" intptr_t kinoko_native_nullary_member_callback(SQVM* vm) {
     // Diagnostic low word only; never used for dispatch or object identity.
-    kinoko_trace_i32("450950:zero-wrapper-entry", static_cast<int32_t>(reinterpret_cast<uintptr_t>(machine)));
+    kinoko_trace_i32("450950:zero-wrapper-entry", diagnostic_address(vm));
     if (!vm || sq_gettop(vm) < 2) return 0;
     const auto method = word(capture(vm, false));
     const auto self = native_self(vm);
     if (!method || !self) return 0;
-    kinoko_trace_i32("450950:zero-wrapper-method", static_cast<int32_t>(reinterpret_cast<uintptr_t>(method)));
-    kinoko_trace_i32("450950:zero-wrapper-instance", static_cast<int32_t>(reinterpret_cast<uintptr_t>(self)));
+    kinoko_trace_i32("450950:zero-wrapper-method", diagnostic_address(method));
+    kinoko_trace_i32("450950:zero-wrapper-instance", diagnostic_address(self));
     kinoko::method::invoke<void>(self, method);
     return 0;
 }
-} // namespace
-extern "C" intptr_t kinoko_native_nullary_member_callback(SQVM* id) {
-    return kinoko_native_invoke_nullary_member(id);
-}
 
-namespace {
-int32_t kinoko_native_invoke_draw_member(HSQUIRRELVM machine) {
-    auto vm=machine;
+extern "C" intptr_t kinoko_native_draw_member_callback(SQVM* vm) {
     if (!vm || sq_gettop(vm) < 11) return -1;
     const auto method = word(capture(vm, false));
     const auto self = native_self(vm);
@@ -175,40 +153,26 @@ int32_t kinoko_native_invoke_draw_member(HSQUIRRELVM machine) {
     sq_pushinteger(vm, result);
     return 1;
 }
-} // namespace
-extern "C" intptr_t kinoko_native_draw_member_callback(SQVM* id) {
-    return kinoko_native_invoke_draw_member(id);
-}
 
-namespace {
-int32_t kinoko_native_invoke_string_callback(void* self, void* callback, HSQUIRRELVM machine, int32_t first) {
-    auto vm=machine; const SQChar* value=nullptr;
+extern "C" int32_t kinoko_native_string_callback_entry(void* self, void* callback, SQVM* vm, int32_t first) {
+    const SQChar* value=nullptr;
     if (SQ_FAILED(string_argument(vm, first, value))) return -1;
     if (!callback) return error(vm, "Invalid native function");
     using Function=int32_t (__cdecl *)(void*, const SQChar*);
     reinterpret_cast<Function>(callback)(self, value);
     return 0;
 }
-} // namespace
-extern "C" int32_t kinoko_native_string_callback_entry(void* self, void* callback, SQVM* id, int32_t first) {
-    return kinoko_native_invoke_string_callback(self, callback, id, first);
-}
-namespace {
-int32_t kinoko_native_invoke_three_integer_callback(void* self, void* callback, HSQUIRRELVM machine, int32_t first) {
-    auto vm=machine; std::array<SQInteger,3> values{};
+extern "C" int32_t kinoko_native_three_integer_callback_entry(void* self, void* callback, SQVM* vm, int32_t first) {
+    std::array<SQInteger,3> values{};
     if (SQ_FAILED(integers(vm, first, values))) return -1;
     if (!callback) return error(vm, "Invalid native function");
     using Function=int32_t (__cdecl *)(void*,int32_t,int32_t,int32_t);
     reinterpret_cast<Function>(callback)(self, values[0], values[1], values[2]);
     return 0;
 }
-} // namespace
-extern "C" int32_t kinoko_native_three_integer_callback_entry(void* self, void* callback, SQVM* id, int32_t first) {
-    return kinoko_native_invoke_three_integer_callback(self, callback, id, first);
-}
 namespace {
-int32_t kinoko_native_call_two(void* self, void* callback, SQVM* id, int32_t first, bool boolean) {
-    auto vm=id; std::array<SQInteger,2> values{};
+int32_t kinoko_native_call_two(void* self, void* callback, SQVM* vm, int32_t first, bool boolean) {
+    std::array<SQInteger, 2> values{};
     if (SQ_FAILED(integers(vm, first, values))) return -1;
     if (!callback) return error(vm, "Invalid native function");
     using Function=int32_t (__cdecl *)(void*,int32_t,int32_t);
@@ -223,35 +187,23 @@ extern "C" int32_t kinoko_native_bool_two_integer_callback_entry(void* self, voi
 extern "C" int32_t kinoko_native_integer_two_integer_callback_entry(void* self, void* target, SQVM* vm, int32_t first) {
     return kinoko_native_call_two(self, target, vm, first, false);
 }
-namespace {
-void kinoko_native_capture_receiver(HSQUIRRELVM vm, void** pair) {
+extern "C" void kinoko_native_capture_receiver_pair(SQVM* vm, void** pair) {
     if (!pair) return;
     void* const result[2]={native_self(vm),capture(vm,true)};
     std::memcpy(pair,result,sizeof(result));
-}
-}
-extern "C" void kinoko_native_capture_receiver_pair(SQVM* id, void** pair) {
-    kinoko_native_capture_receiver(id, pair);
 }
 
 extern "C" intptr_t kinoko_input_save_entry(SQVM* vm) { return kinoko_native_call_binding(vm, kinoko_native_string_callback_entry); }
 extern "C" intptr_t kinoko_input_assign_entry(SQVM* vm) { return kinoko_native_call_binding(vm, kinoko_native_three_integer_callback_entry); }
 extern "C" intptr_t kinoko_input_wait_entry(SQVM* vm) { return kinoko_native_call_binding(vm, kinoko_native_bool_two_integer_callback_entry); }
 extern "C" intptr_t kinoko_input_get_entry(SQVM* vm) { return kinoko_native_call_binding(vm, kinoko_native_integer_two_integer_callback_entry); }
-namespace {
-int32_t kinoko_native_invoke_string_only_callback(void* callback, HSQUIRRELVM machine, int32_t index) {
-    auto vm=machine; const SQChar* value=nullptr;
+extern "C" int32_t kinoko_native_string_only_callback_entry(void* callback, SQVM* vm, int32_t index) {
+    const SQChar* value=nullptr;
     if (SQ_FAILED(string_argument(vm,index,value))) return -1;
     if (callback) reinterpret_cast<void (__cdecl *)(const SQChar*)>(callback)(value);
     return 0;
 }
-} // namespace
-extern "C" int32_t kinoko_native_string_only_callback_entry(void* callback, SQVM* id, int32_t index) {
-    return kinoko_native_invoke_string_only_callback(callback, id, index);
-}
-namespace {
-int32_t kinoko_native_invoke_two_integer_callback(void* callback, HSQUIRRELVM machine, int32_t index) {
-    auto vm=machine;
+extern "C" int32_t kinoko_native_two_integer_callback_entry(void* callback, SQVM* vm, int32_t index) {
     if (!strict_type(vm,index,OT_INTEGER) || !strict_type(vm,static_cast<int64_t>(index)+1,OT_INTEGER))
         return error(vm,argument_error);
     SQInteger first=0,second=0;
@@ -260,65 +212,40 @@ int32_t kinoko_native_invoke_two_integer_callback(void* callback, HSQUIRRELVM ma
     if (callback) reinterpret_cast<void (__cdecl *)(int32_t,int32_t)>(callback)(first,second);
     return 0;
 }
-} // namespace
-extern "C" int32_t kinoko_native_two_integer_callback_entry(void* callback, SQVM* id, int32_t index) {
-    return kinoko_native_invoke_two_integer_callback(callback, id, index);
-}
-namespace {
-int32_t kinoko_native_invoke_string_pair_callback(void* callback, HSQUIRRELVM machine, int32_t index) {
-    auto vm=machine; const SQChar* name=nullptr; HSQOBJECT closure{},environment{};
+extern "C" int32_t kinoko_native_string_pair_callback_entry(void* callback, SQVM* vm, int32_t index) {
+    const SQChar* name=nullptr; HSQOBJECT closure{},environment{};
     if (!callback || !strict_type(vm,index,OT_STRING) ||
         SQ_FAILED(sq_getstring(vm,index,&name)) ||
         !pair_argument(vm,static_cast<int64_t>(index)+1,closure) ||
         !pair_argument(vm,static_cast<int64_t>(index)+2,environment)) return error(vm,argument_error);
     return call_pair(vm,callback,name,closure,environment);
 }
-} // namespace
-extern "C" int32_t kinoko_native_string_pair_callback_entry(void* callback, SQVM* id, int32_t index) {
-    return kinoko_native_invoke_string_pair_callback(callback, id, index);
-}
 
-namespace {
-int32_t kinoko_native_invoke_integer_pair_callback(HSQUIRRELVM machine) {
-    auto vm=machine; const auto callback=target(vm);
+extern "C" intptr_t kinoko_native_integer_pair_entry(SQVM* vm) {
+    const auto callback=target(vm);
     SQInteger key=0; HSQOBJECT closure{},environment{};
     if (!callback || !strict_type(vm,2,OT_INTEGER) || SQ_FAILED(sq_getinteger(vm,2,&key)) ||
         !pair_argument(vm,3,closure) || !pair_argument(vm,4,environment)) return error(vm,argument_error);
-    return call_pair(vm,callback,key,closure,environment);
+    return call_pair(vm, callback, static_cast<int32_t>(key), closure, environment);
 }
-} // namespace
-extern "C" intptr_t kinoko_native_integer_pair_entry(SQVM* id) {
-    return kinoko_native_invoke_integer_pair_callback(id);
-}
-namespace {
-int32_t kinoko_native_invoke_string_object_callback(HSQUIRRELVM machine) {
-    auto vm=machine; const auto callback=target(vm);
+extern "C" intptr_t kinoko_native_string_object_callback(SQVM* vm) {
+    const auto callback=target(vm);
     const SQChar* name=nullptr; HSQOBJECT environment{};
     if (!callback || !strict_type(vm,2,OT_STRING) || SQ_FAILED(sq_getstring(vm,2,&name)) ||
         !pair_argument(vm,3,environment)) return error(vm,argument_error);
-    using Function=int32_t (__cdecl *)(const SQChar*,ObjectStorage);
+    using Function = int32_t (__cdecl *)(const SQChar*, KinokoOwnedObjectWords);
     reinterpret_cast<Function>(callback)(name,transfer(vm,environment));
     return 0;
 }
-} // namespace
-extern "C" intptr_t kinoko_native_string_object_callback(SQVM* id) {
-    return kinoko_native_invoke_string_object_callback(id);
-}
 extern "C" intptr_t kinoko_native_create_event_callback(SQVM* id) {
-    auto vm = id;
-    return kinoko_native_string_pair_callback_entry(target(vm), id, 2);
+    return kinoko_native_string_pair_callback_entry(target(id), id, 2);
 }
 
-namespace {
-int32_t kinoko_native_invoke_integer_result_callback(HSQUIRRELVM machine) {
-    auto vm=machine; if (!vm) return -1;
+extern "C" intptr_t kinoko_native_integer_result_entry(SQVM* vm) {
+    if (!vm) return -1;
     const auto callback=target(vm);
     const auto result=callback ? reinterpret_cast<int32_t (__cdecl *)(void)>(callback)() : 0;
     sq_pushinteger(vm,result); return 1;
-}
-} // namespace
-extern "C" intptr_t kinoko_native_integer_result_entry(SQVM* id) {
-    return kinoko_native_invoke_integer_result_callback(id);
 }
 
 namespace {
@@ -358,18 +285,13 @@ int32_t kinoko_native_string_object(void* callback, HSQUIRRELVM vm, int32_t inde
     HSQOBJECT object{};
     if (!pair_argument(vm, static_cast<int64_t>(index) + 1, object))
         return error(vm, argument_error);
-    auto argument = transfer(vm, object); // The callback consumes this reference.
-    const SQChar *value = nullptr;
-    if (SQ_FAILED(sq_getstring(vm, index, &value))) {
-        sq_release(vm, &argument.value);
-        return error(vm, conversion_error);
-    }
-    if (!callback) {
-        sq_release(vm, &argument.value);
-        return 0;
-    }
-    using Callback = int32_t (__cdecl *)(const SQChar *, ObjectStorage);
-    const auto result = reinterpret_cast<Callback>(callback)(value, argument);
+    const SQChar* value = nullptr;
+    if (SQ_FAILED(sq_getstring(vm, index, &value))) return error(vm, conversion_error);
+    if (!callback) return 0;
+
+    using Callback = int32_t (__cdecl *)(const SQChar*, ObjectStorage);
+    sq_addref(vm, &object);
+    const auto result = reinterpret_cast<Callback>(callback)(value, {kinoko_squirrel_object_vtable(), object});
     sq_pushbool(vm, static_cast<unsigned char>(result) != 0);
     return 1;
 }
@@ -469,32 +391,26 @@ extern "C" intptr_t kinoko_native_void_entry(SQVM* vm) {
     return kinoko_native_no_arguments(vm);
 }
 extern "C" intptr_t kinoko_native_string_object_result_entry(SQVM* vm) {
-    auto *machine = vm;
-    return kinoko_native_string_object(target(machine), machine, 2);
+    return kinoko_native_string_object(target(vm), vm, 2);
 }
 extern "C" intptr_t kinoko_native_string_bool_result_entry(SQVM* vm) {
-    auto *machine = vm;
-    return kinoko_native_string_bool(target(machine), machine, 2);
+    return kinoko_native_string_bool(target(vm), vm, 2);
 }
 extern "C" intptr_t kinoko_native_two_floats_entry(SQVM* vm) {
     return kinoko_native_two_floats(vm);
 }
 extern "C" intptr_t kinoko_native_string_entry(SQVM* vm) {
-    auto *machine = vm;
-    return kinoko_native_invoke_string_only_callback(target(machine), machine, 2);
+    return kinoko_native_string_only_callback_entry(target(vm), vm, 2);
 }
 extern "C" intptr_t kinoko_native_integer_entry(SQVM* vm) {
     return kinoko_native_one_integer(vm);
 }
 extern "C" intptr_t kinoko_native_string_two_integer_truth_callback(SQVM* vm) {
-    auto *machine = vm;
-    return kinoko_native_string_integer_truth(target(machine), machine, 2, false);
+    return kinoko_native_string_integer_truth(target(vm), vm, 2, false);
 }
 extern "C" intptr_t kinoko_native_string_three_integer_truth_callback(SQVM* vm) {
-    auto *machine = vm;
-    return kinoko_native_string_integer_truth(target(machine), machine, 2, true);
+    return kinoko_native_string_integer_truth(target(vm), vm, 2, true);
 }
 extern "C" intptr_t kinoko_native_two_integer_entry(SQVM* vm) {
-    auto *machine = vm;
-    return kinoko_native_invoke_two_integer_callback(target(machine), machine, 2);
+    return kinoko_native_two_integer_callback_entry(target(vm), vm, 2);
 }

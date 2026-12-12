@@ -949,7 +949,7 @@ add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 
 kinoko_add_compatibility_contracts(
     script_callback_status string_atlas input_device act_key_clone act_association map_chip_cache collision_support
-    pat_animation audio_runtime act_callback_ownership squirrel_source_vm squirrel_vm_bootstrap
+    pat_animation audio_runtime act_callback_ownership squirrel_source_vm squirrel_vm_bootstrap squirrel_native_calls
     game_script game_lifecycle application sqrat_object
     act_document_optimized act_resource_pass act_runtime_owner stage_owner map_manager map_activation map_loading
 )
