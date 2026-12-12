@@ -1,4 +1,5 @@
 #include "kinoko/act_layer_storage.hpp"
+#include "kinoko/actor_lifecycle.h"
 #include "kinoko/script_callbacks.h"
 #include "kinoko/sqrat_object_bridge.h"
 #include "kinoko/squirrel_game_objects.h"
@@ -21,6 +22,8 @@ SQVM* kinoko_primary_vm = nullptr;
 int32_t kinoko_actor_user_key_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
 int32_t kinoko_actor_step_key_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
 int32_t kinoko_actor_class_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
+void* kinoko_actor_step_key() { return kinoko_actor_step_key_storage; }
+const void* kinoko_actor_vtable() { static const int identity = 0; return &identity; }
 void* kinoko_sqplus_root_object() { std::abort(); }
 void kinoko_host_free_allocation(int32_t* allocation) { std::free(allocation); }
 const void* kinoko_squirrel_object_vtable() { static const int identity = 0; return &identity; }
@@ -93,6 +96,10 @@ void callback_ownership(HSQUIRRELVM vm) {
     require(has_extra_handle(function), "camera argument owns a closure reference");
     kinoko_camera_set_update_callback(nullptr, nullptr, argument);
     require(!has_extra_handle(function), "missing camera releases the incoming closure");
+    kinoko_sqplus_object_construct_value(&argument, environment._type, kinoko::script::data_bits(environment));
+    require(has_extra_handle(environment), "SetStep argument owns a table reference");
+    require(kinoko_actor_set_step_method(nullptr, nullptr, argument) == 0, "missing SetStep receiver is a no-op");
+    require(!has_extra_handle(environment), "missing SetStep receiver releases its argument");
     kinoko_primary_vm = nullptr;
 
     using Callback=kinoko::act::ActCallbackRecord;
