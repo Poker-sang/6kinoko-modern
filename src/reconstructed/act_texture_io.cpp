@@ -580,7 +580,7 @@ extern "C" int32_t kinoko_act_read_document_properties_typed(KinokoActDocument *
     catch (...) { return 0; }
 }
 extern "C" int32_t __fastcall kinoko_method_read_act(KinokoActDocument* act,void*,KinokoArchiveReader** holder,int32_t version) {
-    return act && holder && version==1 ? kinoko_act_load((KinokoActDocument*)(uintptr_t)(act), (KinokoArchiveReader*)(*holder), version) : 0;
+    return act && holder && version == 1 ? kinoko_act_load(act, *holder, version) : 0;
 }
 namespace {
 std::vector<void*> object_vector(const void* slot) {

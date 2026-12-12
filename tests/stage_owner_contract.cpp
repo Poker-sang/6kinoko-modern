@@ -10,14 +10,11 @@ extern "C" { KinokoGameMasks kinoko_game_masks{}; }
 #include "kinoko/act_source.h"
 #include "kinoko/act_resource.h"
 #include <type_traits>
-#include "kinoko/legacy_memory.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <new>
 
 using namespace kinoko::stage;
-using kinoko::legacy::address;
-using kinoko::legacy::pointer;
 using kinoko::act::DocumentRecord;
 using kinoko::act::DocumentView;
 using kinoko::act::RuntimeRecord;
@@ -36,7 +33,7 @@ struct State {
     KinokoActSourceHolder *holder = nullptr;
 } state;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "stage owner line %d: %s\n", __LINE__, #x); std::abort(); } } while (0)
-int32_t __fastcall delete_document(KinokoActDocument *document, void *, int32_t flags) {
+void* __fastcall delete_document(KinokoActDocument *document, void *, unsigned char flags) {
     CHECK(flags == 1);
     if (state.owner) CHECK(!OwnerView(state.owner).get(&OwnerRecord::holder));
     if (state.latest_runtime) {
@@ -57,9 +54,9 @@ int32_t __fastcall delete_document(KinokoActDocument *document, void *, int32_t 
         OwnerView(state.owner).set(&OwnerRecord::runtime, replacement);
     }
     std::free(document);
-    return 1;
+    return nullptr;
 }
-DocumentVirtuals virtuals{{}, reinterpret_cast<DeleteDocument>(delete_document)};
+DocumentVirtuals virtuals{{}, delete_document};
 void reset() { CHECK(!fail_next_new); state = {}; }
 }
 // Deterministically fail the actual std::list node allocation, not a fake list.

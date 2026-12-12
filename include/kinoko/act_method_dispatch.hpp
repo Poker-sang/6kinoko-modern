@@ -1,5 +1,8 @@
 #pragma once
 #include "kinoko/act_types.h"
+#include "kinoko/act_clone.h"
+#include "kinoko/act_document.h"
+#include "kinoko/legacy_method_entries.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -92,24 +95,31 @@ public:
         return entry<Fn>(8)(object_,nullptr,object,name);
     }
 };
-class DocumentMethods : public SerializableMethods {
+class DocumentMethods {
+    KinokoActDocument* document_;
+    template<class Fn> Fn entry(std::size_t slot) const noexcept {
+        return method::entry<Fn>(document_, slot);
+    }
 public:
-    explicit DocumentMethods(KinokoActDocument* value) : SerializableMethods(value) {}
-    std::uint8_t load_resources(const char* prefix) const {
-        using Fn = std::uint8_t (KINOKO_METHOD_ENTRY *)(void*,void*,const char*);
-        return entry<Fn>(6)(object_,nullptr,prefix);
+    explicit DocumentMethods(KinokoActDocument* value) : document_(value) {}
+    std::uint8_t read(KinokoArchiveReader** reader, std::int32_t version) const {
+        // The method returns a full integer. Its caller consumes the low byte.
+        return static_cast<std::uint8_t>(entry<decltype(&kinoko_method_read_act)>(1)(document_, nullptr, reader, version));
+    }
+    void* delete_object(unsigned char flags) const {
+        return document_ ? entry<decltype(&kinoko_method_destroy_act)>(4)(document_, nullptr, flags) : nullptr;
     }
     KinokoActDocument* clone() const {
-        using Fn = KinokoActDocument* (KINOKO_METHOD_ENTRY *)(void*,void*);
-        return entry<Fn>(5)(object_,nullptr);
+        return entry<decltype(&kinoko_act_clone)>(5)(document_, nullptr);
+    }
+    std::uint8_t load_resources(const char* prefix) const {
+        return static_cast<std::uint8_t>(entry<decltype(&kinoko_method_load_act_resources)>(6)(document_, nullptr, prefix));
     }
     std::int32_t suspend_resources() const {
-        using Fn = std::int32_t (KINOKO_METHOD_ENTRY *)(void*,void*);
-        return entry<Fn>(7)(object_,nullptr);
+        return entry<decltype(&kinoko_method_suspend_act_resources)>(7)(document_, nullptr);
     }
     std::int32_t resume_resources() const {
-        using Fn = std::int32_t (KINOKO_METHOD_ENTRY *)(void*,void*);
-        return entry<Fn>(8)(object_,nullptr);
+        return entry<decltype(&kinoko_method_resume_act_resources)>(8)(document_, nullptr);
     }
 };
 class LayoutMethods : public SerializableMethods {

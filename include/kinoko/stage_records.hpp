@@ -1,6 +1,6 @@
 #pragma once
 #include "kinoko/act_types.h"
-#include "kinoko/method_entry.hpp"
+#include "kinoko/legacy_method_entries.h"
 #include "kinoko/native_record_view.hpp"
 #include <array>
 #include <cstdint>
@@ -17,7 +17,7 @@ struct KinokoActSourceHolder { KinokoActDocument *document; };
 namespace kinoko::stage {
 using OwnerRecord = KinokoStageOwner;
 using SourceHolderRecord = KinokoActSourceHolder;
-using DeleteDocument = kinoko::method::Entry<int32_t,int32_t>;
+using DeleteDocument = decltype(&kinoko_method_destroy_act);
 struct DocumentVirtuals {
     std::array<void *, 4> preceding_methods;
     DeleteDocument deleting_destructor;

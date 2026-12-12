@@ -3,23 +3,21 @@
 #include "kinoko/act_document_records.hpp"
 #include "kinoko/act_resource.h"
 #include "kinoko/stage_records.hpp"
-#include "kinoko/legacy_memory.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <vector>
 #include <cstdio>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); std::abort(); } } while (0)
 using namespace kinoko::map;
-using kinoko::legacy::address;
 namespace {
 std::vector<int> calls;
 KinokoMapManager *active;
 KinokoActRuntime *expected_player;
-int32_t __fastcall delete_document(KinokoActDocument *source, void *, int32_t flags) {
+void* __fastcall delete_document(KinokoActDocument *source, void *, unsigned char flags) {
     CHECK(flags == 1);
     CHECK(!ManagerView(active).get(&ManagerRecord::player));
     CHECK(!ManagerView(active).get(&ManagerRecord::source_holder));
-    calls.push_back(4); std::free(source); return 0;
+    calls.push_back(4); std::free(source); return nullptr;
 }
 }
 extern "C" {
@@ -55,7 +53,7 @@ int main() {
     CHECK(kinoko_map_manager_update(active) == 0);
     CHECK(calls == std::vector<int>{0});
     kinoko::stage::DocumentVirtuals methods{};
-    methods.deleting_destructor = reinterpret_cast<kinoko::stage::DeleteDocument>(delete_document);
+    methods.deleting_destructor = delete_document;
     auto *document = static_cast<kinoko::act::DocumentRecord *>(std::calloc(1, sizeof(kinoko::act::DocumentRecord)));
     document->vtable = &methods;
     bytes.manager.source_act = reinterpret_cast<KinokoActDocument *>(document);

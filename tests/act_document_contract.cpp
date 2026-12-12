@@ -4,7 +4,7 @@
 #include "kinoko/act_document_records.hpp"
 #include "kinoko/act_host.h"
 #include "kinoko/act_runtime.h"
-#include "kinoko/legacy_memory.hpp"
+#include "kinoko/legacy_method_entries.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -18,15 +18,11 @@ namespace {
 using kinoko::act::DocumentRecord;
 using kinoko::act::DocumentView;
 using kinoko::legacy::StringView;
-using kinoko::legacy::address;
-using kinoko::legacy::pointer;
 void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
-uint8_t __fastcall read_document(KinokoActDocument *document, void *, int32_t *reader, int32_t version) {
-    return static_cast<uint8_t>(kinoko_act_load((KinokoActDocument*)(uintptr_t)(address(document)), (KinokoArchiveReader*)(uintptr_t)(*reader), version));
-}
-void *vtable_identity[2] = {nullptr, reinterpret_cast<void *>(read_document)};
+int32_t __fastcall read_document(KinokoActDocument*, void*, KinokoArchiveReader**, int32_t);
+decltype(&kinoko_method_read_act) vtable_identity[] = {nullptr, read_document};
 KinokoActHostSymbols host{};
 int script_constructions = 0;
 void *last_script = nullptr;
@@ -68,8 +64,8 @@ void reset(KinokoActDocument *document) {
     archive.data.resize(sizeof(header) + 3);
     std::memcpy(archive.data.data(), header, sizeof(header));
 }
-void valid_reader(int32_t reader) {
-    require(reader == address(&archive) && state.live, "reader is borrowed and alive");
+void valid_reader(KinokoArchiveReader* reader) {
+    require(reader == reinterpret_cast<KinokoArchiveReader*>(&archive) && state.live, "reader is borrowed and alive");
 }
 void write_word(size_t offset, uint32_t value) {
     std::memcpy(archive.data.data() + offset, &value, sizeof(value));
@@ -135,7 +131,7 @@ void header_failures() {
 }
 void payload_results() {
     Fixture f;
-    for (const int result : {0, 1, 23, -7}) {
+    for (const int result : {0, 1, 23, -7, 0x100, 0x101}) {
         reset(f.document()); state.result = result;
         const char path[] = "Source/stage.act";
         require(kinoko_act_document_load(f.document(), path) == static_cast<uint8_t>(result), "original bool result is returned in AL");
@@ -156,7 +152,7 @@ void payload_results() {
 extern "C" const KinokoActHostSymbols *kinoko_act_host_symbols() { return &host; }
 extern "C" void* kinoko_construct_cact_script(void* script) {
     ++script_constructions; last_script = script;
-    std::memset(last_script, 0x39, 104); return script;
+    std::memset(last_script, 0x39, sizeof(DocumentRecord::script)); return script;
 }
 extern "C" int32_t kinoko_reader_open(KinokoArchiveReader **slot, const char *path) {
     ++state.opens; state.events += 'O'; state.path = path;
@@ -170,23 +166,25 @@ extern "C" void kinoko_reader_close(KinokoArchiveReader *reader) {
     ++state.closes; state.live = false; state.events += 'C';
 }
 extern "C" int32_t kinoko_reader_read_exact(KinokoArchiveReader *reader, void *out, uint32_t size) {
-    valid_reader(address(reader)); ++state.reads; state.events += 'R';
+    valid_reader(reader); ++state.reads; state.events += 'R';
     require(size == 4, "header uses three four-byte reads");
     if (size > archive.data.size() - archive.position) return 0;
     std::memcpy(out, archive.data.data() + archive.position, size); archive.position += size; return 1;
 }
 extern "C" int32_t kinoko_reader_seek_relative(KinokoArchiveReader *reader, uint32_t offset) {
-    valid_reader(address(reader)); ++state.seeks; state.events += 'S'; state.skip = offset;
+    valid_reader(reader); ++state.seeks; state.events += 'S'; state.skip = offset;
     require(archive.position == 12, "relative seek begins after header");
     if (!state.seek_ok || offset > archive.data.size() - archive.position) return 0;
     archive.position += offset; return 1;
 }
-extern "C" int32_t kinoko_act_load(KinokoActDocument* document, KinokoArchiveReader* reader, int32_t version) {
-    valid_reader(address(reader)); ++state.payloads; state.events += 'P'; state.payload_position = archive.position;
+namespace {
+int32_t __fastcall read_document(KinokoActDocument* document, void*, KinokoArchiveReader** reader, int32_t version) {
+    valid_reader(*reader); ++state.payloads; state.events += 'P'; state.payload_position = archive.position;
     require(document == state.document && version == 1, "typed document handed to existing payload parser");
     DocumentView(state.document).set(&DocumentRecord::screen_width, int32_t{777});
     if (state.throw_payload) throw std::runtime_error("injected payload exception");
     return state.result;
+}
 }
 extern "C" void kinoko_trace_i32(const char *label, int32_t value) {
     require(state.live, "reader remains alive through final diagnostic call");
