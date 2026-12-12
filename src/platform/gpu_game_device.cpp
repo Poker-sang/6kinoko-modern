@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <string>
 namespace kinoko::graphics {
@@ -31,17 +32,44 @@ struct Image {
     Image(std::uint32_t w,std::uint32_t h,kinoko::graphics::Format f,bool t):width(w),height(h),format(f),target(t){}
 };
 kinoko::graphics::Result Surface::GetDesc(kinoko::graphics::SurfaceDescription* out){if(!out)return bad("Null surface description");*out={};out->Width=image->width;out->Height=image->height;out->Format=image->format;out->Type=kinoko::graphics::resource_surface;return kinoko::graphics::ok;}
-kinoko::graphics::Result Texture::LockRect(std::uint32_t level,kinoko::graphics::MappedPixels* out,const kinoko::graphics::PixelRect* rect,std::uint32_t flags){
-    std::lock_guard<std::mutex> lock(image->mutex);
-    if(level||!out||locked||image->target||flags)return bad("Unsupported texture map request");
-    const std::uint32_t bpp=image->format==kinoko::graphics::format_a1r5g5b5?2:4;
-    kinoko::graphics::PixelRect r=rect?*rect:kinoko::graphics::PixelRect{0,0,std::int32_t(image->width),std::int32_t(image->height)};
-    if(r.left<0||r.top<0||r.right>std::int32_t(image->width)||r.bottom>std::int32_t(image->height)||r.left>=r.right||r.top>=r.bottom)return bad("Invalid texture map region");
-    staging=image->pixels?*image->pixels:Pixels(size_t(image->width)*image->height*bpp);
-    out->Pitch=std::int32_t(image->width*bpp);out->pBits=staging.data()+(size_t(r.top)*image->width+r.left)*bpp;locked=true;return kinoko::graphics::ok;
+Result Texture::LockRect(std::uint32_t level, MappedPixels* out, const PixelRect* rect, std::uint32_t flags) {
+    std::lock_guard lock(image->mutex);
+    if (level || !out || staging || image->target || flags) return bad("Unsupported texture map request");
+    const auto width = static_cast<std::int32_t>(image->width);
+    const auto height = static_cast<std::int32_t>(image->height);
+    const auto region = rect ? *rect : PixelRect{0, 0, width, height};
+    if (region.left < 0 || region.top < 0 || region.right > width || region.bottom > height ||
+        region.left >= region.right || region.top >= region.bottom)
+        return bad("Invalid texture map region");
+
+    const int bytes_per_pixel = image->format == format_a1r5g5b5 ? 2 : 4;
+    const auto pitch = width * bytes_per_pixel;
+    // Queued draws keep immutable snapshots. Allocate the next generation here
+    // so publishing it on unmap cannot fail halfway through a release.
+    try {
+        staging = image->pixels ? std::make_shared<Pixels>(*image->pixels)
+                                : std::make_shared<Pixels>(size_t(height) * pitch);
+    } catch (const std::bad_alloc&) {
+        return error_out_of_memory;
+    }
+    out->Pitch = pitch;
+    out->pBits = staging->data() + size_t(region.top) * pitch + region.left * bytes_per_pixel;
+    return ok;
 }
-kinoko::graphics::Result Texture::UnlockRect(std::uint32_t level){std::lock_guard<std::mutex> lock(image->mutex);if(level||!locked)return bad("Unbalanced texture unmap");image->pixels=std::make_shared<const Pixels>(std::move(staging));++image->generation;locked=false;return kinoko::graphics::ok;}
-kinoko::graphics::Result Texture::GetSurfaceLevel(std::uint32_t level,Surface** out){if(level||!out)return bad("Unsupported texture surface level");*out=new Surface(image);return kinoko::graphics::ok;}
+
+Result Texture::UnlockRect(std::uint32_t level) {
+    std::lock_guard lock(image->mutex);
+    if (level || !staging) return bad("Unbalanced texture unmap");
+    image->pixels = std::move(staging);
+    ++image->generation;
+    return ok;
+}
+
+Result Texture::GetSurfaceLevel(std::uint32_t level, Surface** out) {
+    if (level || !out) return bad("Unsupported texture surface level");
+    *out = new (std::nothrow) Surface(image);
+    return *out ? ok : error_out_of_memory;
+}
 kinoko::graphics::Result Buffer::Lock(std::uint32_t offset,std::uint32_t size,void** out,std::uint32_t flags){if(!out||flags||offset>bytes.size()||(size&&size>bytes.size()-offset))return bad("Invalid mesh buffer map");*out=bytes.data()+offset;return kinoko::graphics::ok;}
 struct Snapshot {std::shared_ptr<Image> image;std::shared_ptr<const Pixels> pixels;uint64_t generation=0;};
 struct RecordedPass {std::shared_ptr<Image> target;gpu::Pass pass;std::vector<Snapshot> textures;};
@@ -329,5 +357,11 @@ Factory* create_factory(std::uint32_t){std::lock_guard<std::mutex> lock(errors_m
 kinoko::graphics::Result kinoko::graphics::create_texture(kinoko::graphics::Device*,std::uint32_t width,std::uint32_t height,std::uint32_t levels,std::uint32_t usage,kinoko::graphics::Format format,kinoko::graphics::Pool,kinoko::graphics::Texture** out){
     using namespace kinoko::graphics;
     if(!out||!width||!height||width>16384||height>16384||levels!=1||(format!=kinoko::graphics::format_a1r5g5b5&&format!=kinoko::graphics::format_a8r8g8b8)||(usage&&usage!=kinoko::graphics::usage_rendertarget))return kinoko::graphics::error_argument;
-    *out=new Texture(std::make_shared<Image>(width,height,format,usage==kinoko::graphics::usage_rendertarget));return kinoko::graphics::ok;
+    try {
+        *out = new Texture(std::make_shared<Image>(width, height, format, usage == usage_rendertarget));
+        return ok;
+    } catch (const std::bad_alloc&) {
+        *out = nullptr;
+        return error_out_of_memory;
+    }
 }

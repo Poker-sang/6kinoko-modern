@@ -20,8 +20,7 @@ struct Surface:Ref {
 };
 struct Texture:Ref {
     std::shared_ptr<Image> image;
-    bool locked=false;
-    std::vector<uint8_t> staging;
+    std::shared_ptr<std::vector<uint8_t>> staging; // Only present while mapped.
     explicit Texture(std::shared_ptr<Image> value):image(std::move(value)){}
     kinoko::graphics::Result LockRect(std::uint32_t,kinoko::graphics::MappedPixels*,const kinoko::graphics::PixelRect*,std::uint32_t);
     kinoko::graphics::Result UnlockRect(std::uint32_t);
