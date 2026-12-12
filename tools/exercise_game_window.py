@@ -119,7 +119,7 @@ def main():
     user32.SetForegroundWindow(hwnd)
     time.sleep(0.3)
     print(json.dumps({"pid": args.pid, "hwnd": hwnd, "foreground": user32.GetForegroundWindow()}), flush=True)
-    command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "gdigrab",
+    command = ["ffmpeg", "-n", "-hide_banner", "-loglevel", "error", "-f", "gdigrab",
                "-draw_mouse", "0", "-framerate", "60", "-i", f"hwnd={hwnd}"]
     recorder = None
     if args.record:

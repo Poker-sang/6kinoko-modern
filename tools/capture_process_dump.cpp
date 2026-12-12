@@ -19,7 +19,7 @@ int main(int argc, char **argv)
         return 1;
     }
     HANDLE file = CreateFileA(argv[2], GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         std::fprintf(stderr, "CreateFile failed: %lu\n", GetLastError());
         CloseHandle(process);

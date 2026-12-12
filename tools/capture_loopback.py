@@ -23,7 +23,7 @@ def main():
         device = client.get_default_wasapi_loopback()
         rate = int(device["defaultSampleRate"])
         channels = device["maxInputChannels"]
-        with wave.open(str(args.output), "wb") as output:
+        with args.output.open("xb") as file, wave.open(file, "wb") as output:
             output.setnchannels(channels)
             output.setsampwidth(client.get_sample_size(audio.paInt16))
             output.setframerate(rate)
