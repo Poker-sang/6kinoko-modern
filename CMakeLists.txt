@@ -25,10 +25,6 @@ if(WIN32)
     enable_language(RC)
 endif()
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
-
 option(KINOKO_EXPERIMENTAL_X64 "Compatibility option for existing build scripts" OFF)
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "The game requires 32-bit or 64-bit pointers")
@@ -432,7 +428,7 @@ target_include_directories(kinoko_savedata_file_contract PRIVATE
     include "${KINOKO_SQUIRREL2_ROOT}/include")
 target_link_libraries(kinoko_savedata_file_contract PRIVATE kinoko_squirrel_cpp_vm)
 if(MSVC)
-target_link_options(kinoko_savedata_file_contract PRIVATE /OPT:REF /OPT:ICF)
+    target_link_options(kinoko_savedata_file_contract PRIVATE /OPT:REF /OPT:ICF)
 endif()
 add_test(NAME savedata_file_contract COMMAND kinoko_savedata_file_contract)
 set_tests_properties(savedata_file_contract PROPERTIES TIMEOUT 60)
@@ -461,7 +457,7 @@ add_executable(kinoko_bytecode_wire_contract tests/bytecode_wire_contract.cpp)
 target_include_directories(kinoko_bytecode_wire_contract PRIVATE "${KINOKO_SQUIRREL2_ROOT}/include")
 target_link_libraries(kinoko_bytecode_wire_contract PRIVATE kinoko_squirrel_cpp_vm)
 if(MSVC)
-target_link_options(kinoko_bytecode_wire_contract PRIVATE /OPT:REF /OPT:ICF)
+    target_link_options(kinoko_bytecode_wire_contract PRIVATE /OPT:REF /OPT:ICF)
 endif()
 add_test(NAME bytecode_wire_contract COMMAND kinoko_bytecode_wire_contract)
 set_tests_properties(bytecode_wire_contract PROPERTIES TIMEOUT 60)
@@ -489,6 +485,20 @@ add_executable(kinoko_act_script_text_contract tests/act_script_text_contract.cp
 target_include_directories(kinoko_act_script_text_contract PRIVATE include "${KINOKO_SQUIRREL2_ROOT}/include")
 target_link_libraries(kinoko_act_script_text_contract PRIVATE kinoko_squirrel_cpp_vm kinoko_legacy_string)
 add_test(NAME act_script_text_contract COMMAND kinoko_act_script_text_contract)
+
+# Keep the focused build and CTest selection together. GPU readback remains manual.
+add_custom_target(kinoko_compatibility_contracts)
+function(kinoko_add_compatibility_contracts)
+    foreach(name IN LISTS ARGN)
+        add_dependencies(kinoko_compatibility_contracts kinoko_${name}_contract)
+        set_tests_properties(${name}_contract PROPERTIES LABELS compatibility)
+    endforeach()
+endfunction()
+kinoko_add_compatibility_contracts(
+    map_layer_binding act_layer_span act_script_text bitmap savedata_file bytecode_wire
+    file_archive script_random runtime_services directory_search input_actions input_script
+    replay replay_runtime mod_resources mod_scripts
+)
 
 if(NOT WIN32)
     # Static reconstructed modules have bidirectional references. Repeat the group
@@ -530,15 +540,13 @@ target_include_directories(kinoko_archive_smoke PRIVATE include)
 target_link_libraries(kinoko_archive_smoke PRIVATE kinoko_core)
 
 set(KINOKO_REFERENCE_DIR "${CMAKE_SOURCE_DIR}/../6kinoko" CACHE PATH "Directory containing the original DAT files")
-set(KINOKO_RUNTIME_DIR "${CMAKE_SOURCE_DIR}/runtime-builds/default" CACHE PATH
-    "Directory for built runtime executables")
-enable_testing()
 add_executable(kinoko_application_contract tests/application_contract.cpp
     src/reconstructed/application_runtime.cpp src/reconstructed/scene_queue.cpp)
 target_include_directories(kinoko_application_contract PRIVATE include)
 target_compile_options(kinoko_application_contract PRIVATE /Gy /O2)
 target_link_options(kinoko_application_contract PRIVATE /OPT:REF /OPT:ICF)
-target_link_libraries(kinoko_application_contract PRIVATE kinoko_platform user32 gdi32 winmm)
+target_link_libraries(kinoko_application_contract PRIVATE kinoko_platform user32 gdi32 winmm
+    kinoko_runtime_services kinoko_mod_resources)
 add_test(NAME application_contract COMMAND kinoko_application_contract)
 
 add_executable(kinoko_game_lifecycle_contract tests/game_lifecycle_contract.cpp
@@ -631,7 +639,8 @@ add_test(NAME vorbis_decoder_contract COMMAND kinoko_vorbis_decoder_contract --s
 add_executable(kinoko_audio_runtime_contract tests/audio_runtime_contract.cpp)
 target_include_directories(kinoko_audio_runtime_contract PRIVATE include)
 target_compile_definitions(kinoko_audio_runtime_contract PRIVATE _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(kinoko_audio_runtime_contract PRIVATE kinoko_audio_output kinoko_vorbis_decoder kinoko_actor_collision)
+target_link_libraries(kinoko_audio_runtime_contract PRIVATE kinoko_audio_output kinoko_vorbis_decoder
+    kinoko_actor_collision kinoko_runtime_services)
 add_test(NAME audio_runtime_contract COMMAND kinoko_audio_runtime_contract)
 set_tests_properties(audio_runtime_contract PROPERTIES TIMEOUT 60)
 
@@ -902,6 +911,13 @@ add_executable(kinoko_input_frame_contract tests/input_frame_contract.cpp src/re
 target_include_directories(kinoko_input_frame_contract PRIVATE include)
 add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 
+kinoko_add_compatibility_contracts(
+    script_callback_status string_atlas input_device act_key_clone collision_support
+    pat_animation audio_runtime act_callback_ownership squirrel_source_vm
+)
+# This Windows-only fixture runs in PowerShell, without a corresponding binary.
+set_tests_properties(replay_session_contract PROPERTIES LABELS compatibility)
+
 set(KINOKO_TOOL_TARGETS
     kinoko_map_loading_contract
     kinoko_input_frame_contract
@@ -988,11 +1004,6 @@ list(APPEND KINOKO_TOOL_TARGETS kinoko_act_layer_storage_contract)
 foreach(config Debug Release RelWithDebInfo MinSizeRel)
     string(TOUPPER "${config}" config_upper)
     set_target_properties(
-        kinoko_modern_gpu
-        PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY_${config_upper} "${KINOKO_RUNTIME_DIR}"
-    )
-    set_target_properties(
         ${KINOKO_TOOL_TARGETS}
         PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY_${config_upper} "${KINOKO_RUNTIME_DIR}/tools"
@@ -1006,11 +1017,3 @@ set_source_files_properties(src/reconstructed/map_manager.cpp PROPERTIES COMPILE
 set_source_files_properties(src/reconstructed/angle_math.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict")
 
 include(cmake/GameRenderer.cmake)
-
-foreach(target kinoko_native_methods kinoko_squirrel_cpp_vm kinoko_audio_runtime kinoko_application_contract kinoko_audio_runtime_contract)
-    target_link_libraries(${target} PUBLIC kinoko_runtime_services)
-endforeach()
-
-if(TARGET kinoko_application_contract)
-    target_link_libraries(kinoko_application_contract PRIVATE kinoko_mod_resources)
-endif()
