@@ -3,10 +3,12 @@
 #include "kinoko/act_array.hpp"
 #include "kinoko/act_script_storage.hpp"
 #include "kinoko/legacy_string.hpp"
+#include "kinoko/memory_access.hpp"
 #include "kinoko/native_record_view.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace kinoko::act {
 // Representation schemas only, never constructed over legacy/test storage.
@@ -18,6 +20,26 @@ using ResourceRecord = KinokoActResource;
 template<class T> struct DocumentPointerSpan {
     T **begin, **end;
     kinoko::ActArray *storage;
+
+    bool checked_count(int32_t& count) const noexcept {
+        count = 0;
+        const auto first = reinterpret_cast<uintptr_t>(begin);
+        const auto last = reinterpret_cast<uintptr_t>(end);
+        if (last < first || (!first && last)) return false;
+        const auto bytes = last - first;
+        const auto size = bytes / sizeof(T*);
+        if (bytes % sizeof(T*) || size > static_cast<uintptr_t>(std::numeric_limits<int32_t>::max()))
+            return false;
+        count = static_cast<int32_t>(size);
+        return true;
+    }
+
+    // The backing store holds void pointers. Copy a checked slot without
+    // aliasing the allocation as a typed pointer array.
+    T* slot(int32_t index) const noexcept {
+        const auto* slots = reinterpret_cast<const unsigned char*>(begin);
+        return memory::load<T*>(slots + static_cast<size_t>(index) * sizeof(T*));
+    }
 };
 struct DocumentRecord {
     const void *vtable;
