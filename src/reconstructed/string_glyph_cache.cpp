@@ -1,12 +1,9 @@
-#include "kinoko/runtime_util.hpp"
 #include "kinoko/string_runtime.hpp"
 #include "kinoko/resource_allocation.hpp"
-#include "kinoko/texture_store.h"
 #include "kinoko/string_layout.h"
-#include "kinoko/memory_access.hpp"
-#include "kinoko/script_diagnostics.hpp"
 #include <algorithm>
 #include <climits>
+#include <cstring>
 using kinoko::legacy::StringView;
 using Layout=kinoko::text::StringLayout;
 
@@ -24,15 +21,13 @@ extern "C" int32_t kinoko_string_prune_atlases(KinokoStringLayout* receiver) {
 // 4410C0 rebuilds the pending byte string and discards glyph sprites. It does
 // not rasterize text here: later update consumes stBackQueue using kinoko::text::next.
 extern "C" int32_t kinoko_string_rebuild_queue(KinokoStringLayout* receiver) {
-    auto* layout=receiver;
-    auto& record=*reinterpret_cast<kinoko::text::StringLayout*>(receiver);
+    auto& record=*reinterpret_cast<Layout*>(receiver);
     StringView text(&record.text);
     StringView queue(&record.pending);
     std::string pending(text.data(),text.length());
     pending.append(queue.data(),queue.length());
     text.assign("",0);
     queue.assign("",0);
-    using Layout=kinoko::text::StringLayout;
     record.rebuild = uint8_t{1};
     record.cursor_x = 0;
     record.cursor_y = 0;
@@ -60,15 +55,6 @@ extern "C" KinokoStringLayout* kinoko_create_string_layout() {
 extern "C" KinokoStringLayout* __fastcall kinoko_method_delete_string_layout(KinokoStringLayout* object,void*,unsigned char flags) {
     return reinterpret_cast<KinokoStringLayout*>(kinoko::act::destroy_resources(
         reinterpret_cast<Layout*>(object),flags,[](auto&){}));
-}
-extern "C" void* kinoko_string_append_atlas(KinokoStringLayout* layout) {
-    return reinterpret_cast<Layout*>(layout)->append_atlas(kinoko_texture_release);
-}
-extern "C" uint32_t kinoko_string_atlas_size(KinokoStringLayout* layout) {
-    return static_cast<uint32_t>(reinterpret_cast<Layout*>(layout)->atlases.size());
-}
-extern "C" void* kinoko_string_atlas_at(KinokoStringLayout* layout,uint32_t index) {
-    return reinterpret_cast<Layout*>(layout)->atlases.at(index).get();
 }
 extern "C" KinokoStringLayout* __fastcall kinoko_method_clone_string_layout(KinokoStringLayout* source,void*) {
     auto* out=kinoko_create_string_layout();

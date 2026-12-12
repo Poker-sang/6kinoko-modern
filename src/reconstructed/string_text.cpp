@@ -1,33 +1,10 @@
-#include "kinoko/runtime_util.hpp"
 #include "kinoko/string_runtime.hpp"
 #include "kinoko/string_layout.h"
-#include "kinoko/act_layout_records.hpp"
-#include "kinoko/font_runtime.hpp"
-#include "kinoko/memory_access.hpp"
-#include "kinoko/script_diagnostics.hpp"
-#include "kinoko/legacy_string.hpp"
+#include "kinoko/text_encoding.hpp"
+#include <cstring>
 
-#include <algorithm>
-#include <cstddef>
-#include <deque>
-#include <cstdlib>
-#include <new>
-#include <stdexcept>
-
-#include "kinoko/act_host.h"
-namespace {
-
-
-
-
-using kinoko::script::diagnostic_address;
 using kinoko::legacy::StringView;
 using Layout=kinoko::text::StringLayout;
-using Deque=std::deque<kinoko::text::Glyph>;
-Deque& queue(KinokoStringLayout* layout) { return reinterpret_cast<Layout*>(layout)->glyphs; }
-void pop(Deque& q,bool front) { if(front) q.pop_front();else q.pop_back(); }
-
-}
 
 extern "C" int32_t kinoko_string_push_back(KinokoStringLayout* object,const char* text) {
     if(!text) return 0;
@@ -55,10 +32,12 @@ extern "C" int32_t kinoko_string_character_bytes(const char* text) {
 extern "C" int32_t kinoko_string_pop(KinokoStringLayout* object,int32_t count,int32_t front) {
     if(count<0) return 0;
     if(!count) return 1;
-    auto& q=queue(object);
     auto& layout=*reinterpret_cast<Layout*>(object);
     StringView pending(&layout.pending);
-    if(front) while(count && !q.empty()) { pop(q,true);--count; }
+    while (front && count && !layout.glyphs.empty()) {
+        layout.glyphs.pop_front();
+        --count;
+    }
     while(count && pending.length()) {
         const uint32_t size=pending.length();
         const char* data=pending.data();
@@ -73,7 +52,10 @@ extern "C" int32_t kinoko_string_pop(KinokoStringLayout* object,int32_t count,in
         }
         --count;
     }
-    if(!front) while(count && !q.empty()) { pop(q,false);--count; }
+    while (!front && count && !layout.glyphs.empty()) {
+        layout.glyphs.pop_back();
+        --count;
+    }
     return kinoko_string_prune_atlases(object);
 }
 extern "C" int32_t kinoko_string_replicate(KinokoStringLayout* object,KinokoStringLayout* source) {
@@ -81,14 +63,3 @@ extern "C" int32_t kinoko_string_replicate(KinokoStringLayout* object,KinokoStri
     reinterpret_cast<Layout*>(object)->replicate(*reinterpret_cast<Layout*>(source));
     return 1;
 }
-
-// 442300 appends a default CSpriteEx value into the one-element block deque.
-// The original leaves non-vtable/default-texture fields for 404EE0 to fill.
-extern "C" void* kinoko_string_append_glyph(KinokoStringLayout* layout) {
-    auto& q=queue(layout);
-    q.emplace_back();
-    return &q.back();
-}
-
-extern "C" uint32_t kinoko_string_queue_size(KinokoStringLayout* object) { return static_cast<uint32_t>(queue(object).size()); }
-extern "C" void* kinoko_string_queue_at(KinokoStringLayout* object,uint32_t index) { return &queue(object).at(index); }

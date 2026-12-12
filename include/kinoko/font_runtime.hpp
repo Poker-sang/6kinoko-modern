@@ -30,7 +30,8 @@ struct FontRenderer {
     ~FontRenderer() { clear_pixels(); std::free(bitmap); }
 };
 struct FontAtlas {
-    std::int32_t cursor_x=0, cursor_y=0, row_height=0, width=0, height=0;
+    static constexpr std::int32_t side = 512;
+    std::int32_t cursor_x=0, cursor_y=0, row_height=0;
     std::int32_t last_glyph_id=0;
     FontRenderer renderer;
     std::int32_t texture=0, references=0;

@@ -115,7 +115,7 @@ kinoko::text::GlyphExtent rasterize(Renderer* r, const char* character, uint32_t
 }
 
 extern "C" int32_t kinoko_string_font_texture(Renderer* r) {
-    constexpr int size = 512;
+    constexpr int size = kinoko::text::FontAtlas::side;
     kinoko::ComOwner<kinoko::graphics::Texture> texture;
     try {
         r->bound_height = r->bound_width = r->stride = size;

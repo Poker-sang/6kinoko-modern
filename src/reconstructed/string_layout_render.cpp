@@ -1,4 +1,4 @@
-#include "kinoko/runtime_util.hpp"
+#include "kinoko/text_encoding.hpp"
 #include "kinoko/act_method_dispatch.hpp"
 #include "kinoko/string_runtime.hpp"
 #include "graphics_draw_state.hpp"
@@ -6,15 +6,11 @@
 #include "kinoko/map_layout_records.hpp"
 #include "kinoko/string_layout.h"
 #include "kinoko/renderer.h"
-#include "kinoko/quad_render.h"
-#include "kinoko/memory_access.hpp"
 #include <cstring>
-// kinoko::text::next remains with the existing GDI/ANSI text backend until font migration.
 
 using kinoko::legacy::StringView;
 namespace {
 using TextRecord=kinoko::text::StringLayout;
-using GlyphRecord=kinoko::text::Glyph;
 }
 extern "C" int32_t __fastcall kinoko_method_set_string_layer(KinokoStringLayout* object,void*,KinokoActLayer* layer) {
     if(!layer) return kinoko::graphics::error_failure;
@@ -44,18 +40,13 @@ extern "C" int32_t __fastcall kinoko_method_update_string_layout(KinokoStringLay
     const auto alpha=static_cast<uint32_t>(static_cast<int64_t>(text.alpha*255.0));
     const uint32_t color=(alpha<<24)|(uint32_t(static_cast<uint8_t>(text.base_red))<<16)|
         (uint32_t(static_cast<uint8_t>(text.base_green))<<8)|static_cast<uint8_t>(text.base_blue);
-    const uint32_t count=kinoko_string_queue_size(layout);
-    for(uint32_t i=0;i<count;++i) {
-        auto& glyph=*reinterpret_cast<GlyphRecord*>(kinoko_string_queue_at(layout, i));
-        auto quad=glyph.quad;
-        for(auto &vertex:quad.vertices) vertex.color=color;
-        glyph.quad = quad;
+    for (auto& glyph : text.glyphs) {
+        for (auto& vertex : glyph.quad.vertices) vertex.color = color;
     }
     float x=0,y=0,z=0;
     kinoko::act::LayerMethods(layer).position(&x,&y,&z);
     text.origin_x = static_cast<int32_t>(x);text.origin_y = static_cast<int32_t>(y);
-    for(uint32_t i=0;i<count;++i) {
-        auto& glyph=*reinterpret_cast<GlyphRecord*>(kinoko_string_queue_at(layout, i));
+    for (auto& glyph : text.glyphs) {
         float gx=static_cast<float>(glyph.x);
         const auto alignment=text.alignment;
         if(alignment==1) gx-=text.maximum_width/2;
@@ -65,9 +56,14 @@ extern "C" int32_t __fastcall kinoko_method_update_string_layout(KinokoStringLay
         const auto height=glyph.height;
         const float dy=static_cast<float>((double(height)-double(height)*sy)*0.5+
             text.origin_y+double(sy)*static_cast<float>(glyph.y));
-        auto quad=glyph.quad;quad.positions=quad.base_positions;
-        for(auto &p:quad.positions) { p.x*=sx;p.y*=sy;p.z*=1.0f;p.x+=dx;p.y+=dy;p.z+=0.0f; }
-        glyph.quad = quad;
+        auto& quad = glyph.quad;
+        quad.positions = quad.base_positions;
+        for (auto& p : quad.positions) {
+            p.x *= sx;
+            p.y *= sy;
+            p.x += dx;
+            p.y += dy;
+        }
     }
     return 0;
 }
@@ -80,11 +76,7 @@ extern "C" int32_t __fastcall kinoko_method_draw_string_layout(KinokoStringLayou
     kinoko::render::GraphicsDrawState saved(device,kinoko::render::ScopeKind::blend);
     kinoko::act::set_layout_blend(text.blend);
     kinoko_render_set_filter(2);
-    const uint32_t count=kinoko_string_queue_size(layout);
-    for(uint32_t i=0;i<count;++i) {
-        auto& glyph=*reinterpret_cast<GlyphRecord*>(kinoko_string_queue_at(layout, i));
-        kinoko::render::submit_quad(glyph.quad,x,y);
-    }
+    for (auto& glyph : text.glyphs) kinoko::render::submit_quad(glyph.quad, x, y);
     saved.restore();
     return 0;
 }

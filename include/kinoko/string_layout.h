@@ -13,12 +13,6 @@ KinokoStringLayout* __fastcall kinoko_method_clone_string_layout(KinokoStringLay
 KinokoStringLayout* __fastcall kinoko_method_destroy_string_layout(KinokoStringLayout* object, void *unused);
 const void* __fastcall kinoko_method_string_layout_type(KinokoStringLayout* object, void *unused);
 int32_t __fastcall kinoko_method_register_string_layout(KinokoStringLayout* object, void *unused);
-uint32_t kinoko_string_queue_size(KinokoStringLayout* object);
-void* kinoko_string_queue_at(KinokoStringLayout* object, uint32_t index);
-void* kinoko_string_append_glyph(KinokoStringLayout* object);
-uint32_t kinoko_string_atlas_size(KinokoStringLayout* layout);
-void* kinoko_string_atlas_at(KinokoStringLayout* layout, uint32_t index);
-void* kinoko_string_append_atlas(KinokoStringLayout* object);
 int32_t kinoko_string_add_character(KinokoStringLayout* object, const char *character);
 int32_t __fastcall kinoko_method_update_string_layout(KinokoStringLayout* object, void *unused);
 int32_t __fastcall kinoko_method_draw_string_layout(KinokoStringLayout* object, void *unused, float x, float y);
