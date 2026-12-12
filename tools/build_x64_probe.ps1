@@ -11,10 +11,8 @@ $runDirectory=Join-Path $repo "runtime-builds/$Name"
 foreach($path in @($buildTree,$runDirectory)) {
     if(Test-Path -LiteralPath $path) { throw "Existing artifacts are retained: $path" }
 }
-$revision=(& git -C $repo rev-parse HEAD).Trim()
-if($LASTEXITCODE -ne 0) { throw 'Cannot identify source revision' }
-$changes=& git -C $repo status --porcelain --untracked-files=no
-if($LASTEXITCODE -ne 0 -or $changes) { throw 'Commit tracked changes before recording a build' }
+$sourceRevision = Join-Path $PSScriptRoot 'build_revision.ps1'
+$revision = & $sourceRevision
 foreach($letter in @('a','b','c')) {
     if(-not(Test-Path -LiteralPath (Join-Path $assets "6kinoko_$letter.dat"))) { throw 'Missing reference DAT' }
 }
@@ -37,6 +35,9 @@ if($configureExit -eq 0) {
         & (Join-Path $PSScriptRoot 'stage_dat.ps1') -Executable (Join-Path $runDirectory 'kinoko_modern_gpu.exe') -SourceDir $assets *> (Join-Path $buildTree 'dat.log')
         $staged=$true
     }
+}
+if ((& $sourceRevision) -ne $revision) {
+    throw "Source revision changed during compilation. Retained artifacts in $buildTree and $runDirectory."
 }
 $record=[ordered]@{
     source_commit=$revision; configuration='Windows x64 Release'; target='kinoko_modern_gpu'
