@@ -12,7 +12,7 @@ int32_t kinoko_map_manager_update(KinokoMapManager *manager);
 KinokoActDocument *kinoko_map_manager_prepare(KinokoMapManager *manager, KinokoCamera *camera);
 int32_t kinoko_map_manager_load(KinokoMapManager *manager, const char *path,
     struct SQVM *vm, void *map_class, void *root_object);
-/* Transfers source runtime ownership. A failed container copy returns null
+/* Transfers source runtime ownership. Allocation failure returns null
    without changing either manager. Self-assignment keeps all nodes in place. */
 KinokoMapManager* kinoko_map_manager_assign(KinokoMapManager *destination, KinokoMapManager *source);
 int32_t kinoko_map_manager_height(KinokoMapManager *manager);

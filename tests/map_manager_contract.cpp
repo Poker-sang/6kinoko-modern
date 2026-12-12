@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <utility>
 #include <cstdio>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); std::abort(); } } while (0)
 using namespace kinoko::map;
@@ -17,6 +18,7 @@ std::vector<int> calls;
 KinokoMapManager *active;
 KinokoActRuntime *expected_player;
 KinokoRenderLayer* expected_layer;
+ManagerRecord alternate{};
 int assignments;
 void* __fastcall delete_document(KinokoActDocument *source, void *, unsigned char flags) {
     CHECK(flags == 1);
@@ -36,6 +38,11 @@ void kinoko_act_runtime_dispose(KinokoActRuntime *player) {
     CHECK(player == expected_player);
     CHECK(kinoko_map_render_at(active, 0) == expected_layer);
     CHECK(kinoko_map_event_count(active) == (expected_layer ? 1u : 0u));
+    if (alternate.containers) {
+        const ManagerView manager(active);
+        auto* current = manager.get(&ManagerRecord::containers);
+        manager.set(&ManagerRecord::containers, std::exchange(alternate.containers, current));
+    }
     calls.push_back(2);
     // Original deletes the saved runtime, not this callback's replacement.
     ManagerView(active).set(&ManagerRecord::player, reinterpret_cast<KinokoActRuntime *>(1));
@@ -117,6 +124,11 @@ int main() {
     CHECK(kinoko_map_append_event(source_receiver, borrowed));
     auto* original = kinoko_map_append_render(source_receiver, borrowed);
     CHECK(original && kinoko_map_append_render(source_receiver, nullptr));
+    auto* replacement = reinterpret_cast<KinokoMapManager*>(&alternate);
+    kinoko_map_containers_construct(replacement);
+    CHECK(kinoko_map_append_event(replacement, nullptr) && kinoko_map_append_event(replacement, nullptr));
+    kinoko_map_containers_clear(replacement);
+    auto* installed = alternate.containers;
     kinoko::native::RecordView<RenderLayerRecord>(original).set(&RenderLayerRecord::methods, static_cast<const void*>(nullptr));
     // Fail each allocation in turn, including list sentinels where present.
     int failures = 0;
@@ -139,6 +151,8 @@ int main() {
     }
     CHECK(!source.player && bytes.manager.player == transferred);
     CHECK(assignments == 2 && calls.size() == count + 1 && calls.back() == 2);
+    CHECK(bytes.manager.containers == installed && kinoko_map_render_at(replacement, 0) == expected_layer);
+    CHECK(kinoko_map_event_count(replacement) == 1 && !kinoko_map_event_at(replacement, 0));
     CHECK(bytes.manager.width == 901 && kinoko_map_event_at(active, 0) == borrowed);
     CHECK(kinoko_map_event_capacity(active) == capacity && kinoko_map_render_count(active) == 2);
     auto* copy = kinoko_map_render_at(active, 0);
@@ -146,6 +160,7 @@ int main() {
     const auto layer = kinoko::native::RecordView<RenderLayerRecord>(copy).load();
     CHECK(layer.methods == &kinoko_map_render_layer_methods_storage && layer.layout == borrowed);
     kinoko_map_containers_destroy(source_receiver);
+    kinoko_map_containers_destroy(replacement);
     std::free(transferred); bytes.manager.player = nullptr;
     kinoko_map_containers_destroy(active);
     return 0;

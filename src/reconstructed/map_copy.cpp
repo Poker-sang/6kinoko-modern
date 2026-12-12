@@ -13,9 +13,8 @@ extern "C" KinokoMapManager* kinoko_map_manager_assign(KinokoMapManager *destina
         return destination;
     }
 
-    auto* target = containers(destination);
     const auto* original = containers(source);
-    if (!target || !original) return nullptr;
+    if (!containers(destination) || !original) return nullptr;
     // Even an empty list can allocate a sentinel. Finish all allocations
     // before transferring the player or publishing any part of the copy.
     std::optional<Containers> pending;
@@ -41,6 +40,9 @@ extern "C" KinokoMapManager* kinoko_map_manager_assign(KinokoMapManager *destina
         std::free(previous);
     }
     out.set(&ManagerRecord::player, player);
+    // Disposal can replace the manager's container owner.
+    auto* target = containers(destination);
+    if (!target) return nullptr;
     target->layers.swap(pending->layers);
     if (pending->events.size() > target->events.capacity())
         target->events.swap(pending->events);
