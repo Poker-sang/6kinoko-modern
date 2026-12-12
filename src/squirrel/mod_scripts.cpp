@@ -1,9 +1,11 @@
 #include "kinoko/mod_scripts.hpp"
 #include "kinoko/mod_resources.hpp"
+#include "kinoko/runtime_options.hpp"
 #include "kinoko/squirrel_source_runtime.h"
 #include <squirrel.h>
 #include <cstring>
 #include <algorithm>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <SDL3/SDL.h>
@@ -108,6 +110,44 @@ void check(SQVM* vm,SQRESULT result) {
     sq_getlasterror(vm);const SQChar* detail=nullptr;sq_getstring(vm,-1,&detail);
     throw std::runtime_error(detail?detail:"Mod stage API failed");
 }
+bool campaign_save_missing(SQVM* vm) {
+    namespace fs = std::filesystem;
+    const SQChar* text = nullptr;
+    if (sq_gettop(vm) != 2 || sq_gettype(vm, 2) != OT_STRING || SQ_FAILED(sq_getstring(vm, 2, &text)))
+        return false;
+    const auto length = sq_getsize(vm, 2);
+    if (length < 1 || length > 127) return false;
+    try {
+        const std::string id(text, static_cast<size_t>(length));
+        if (id.find_first_of("._-") == 0 ||
+            id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-") != id.npos) return false;
+        const auto selected = runtime::save_path(("campaign-" + id + ".dat").c_str());
+        if (selected.empty()) return false;
+        const auto file = runtime::options().save_dir.empty() ? fs::absolute(fs::path(selected)) : fs::u8path(selected);
+        // LoadTable also fails on unreadable saves. A dangling link still
+        // occupies the save slot, so inspect the directory entry itself.
+        std::error_code error;
+        const auto status = fs::symlink_status(file, error);
+        if (status.type() != fs::file_type::not_found ||
+            (error && error != std::errc::no_such_file_or_directory)) return false;
+        return fs::is_directory(file.parent_path());
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+SQInteger is_campaign_save_missing(SQVM* vm) {
+    sq_pushbool(vm, campaign_save_missing(vm) ? SQTrue : SQFalse);
+    return 1;
+}
+void register_campaign_query(SQVM* vm) {
+    StackGuard stack{vm, sq_gettop(vm)};
+    sq_pushroottable(vm);
+    sq_pushstring(vm, "KinokoMods", -1);
+    check(vm, sq_rawget(vm, -2));
+    sq_pushstring(vm, "IsCampaignSaveMissing", -1);
+    sq_newclosure(vm, is_campaign_save_missing, 0);
+    check(vm, sq_newslot(vm, -3, SQFalse));
+}
 void method(SQVM* vm,const char* name) {
     sq_pushroottable(vm);sq_pushstring(vm,"KinokoMods",-1);check(vm,sq_get(vm,-2));
     sq_pushstring(vm,name,-1);check(vm,sq_get(vm,-2));sq_push(vm,-2);
@@ -174,6 +214,7 @@ bool run_scripts(SQVM* vm,std::string& error) {
     try {
         if(!vm)throw std::runtime_error("Mod scripts require an initialized VM");
         execute(vm,registry,"Mod content API v1");
+        register_campaign_query(vm);
         for(const auto& entry:entrypoints()) {
             auto opened=open(entry.path.c_str());
             if(!opened.matched || !opened.file)throw std::runtime_error("Cannot read entrypoint: "+entry.path);

@@ -1,5 +1,6 @@
 #include "kinoko/mod_scripts.hpp"
 #include "kinoko/mod_resources.hpp"
+#include "kinoko/runtime_options.hpp"
 #include "retained_fixture.hpp"
 #include <squirrel.h>
 #include <fstream>
@@ -26,6 +27,40 @@ int main(){
     CHECK(prepare("foreach(kind in [\"stage\",\"enemy\",\"boss\",\"transformation\"]) mod.Register(kind,\"test\",{name=\"Test\",create=function(value){return value+1;}});"));
     CHECK(entrypoints().size()==1 && contains("data/custom/probe/main.nut"));
     const auto top=sq_gettop(vm);CHECK(run_scripts(vm,error));CHECK(sq_gettop(vm)==top);
+    namespace fs = std::filesystem;
+    const auto original = fs::current_path();
+    fs::current_path(root);
+    std::ofstream(root / "campaign-probe.dat", std::ios::binary) << "not a save";
+    CHECK(evaluate(vm, R"SQ(
+        if (KinokoMods.IsCampaignSaveMissing("probe")) throw "unreadable save treated as missing";
+        if (!KinokoMods.IsCampaignSaveMissing("a.b_c-1")) throw "new campaign";
+        foreach (id in [null, 42, "", ".a", "_a", "-a", "A", "a/b", "a\\b", "a:b", "a b"])
+            if (KinokoMods.IsCampaignSaveMissing(id)) throw "invalid campaign id";
+        local longest = "";
+        for (local i = 0; i < 127; ++i) longest += "7";
+        if (!KinokoMods.IsCampaignSaveMissing(longest) || KinokoMods.IsCampaignSaveMissing(longest+"a"))
+            throw "campaign id length";
+    )SQ"));
+    const auto saves = root / fs::u8path(u8"独立 saves");
+    std::string program = "contract", option = "--save-dir", directory = saves.u8string();
+    char* args[] = {program.data(), option.data(), directory.data()};
+    CHECK(kinoko::runtime::parse_options(3, args, error));
+    CHECK(evaluate(vm, "if (!KinokoMods.IsCampaignSaveMissing(\"probe\")) throw \"wrong save directory\";"));
+    std::ofstream(saves / "campaign-probe.dat", std::ios::binary) << "broken";
+    fs::create_directory(saves / "campaign-dir.dat");
+    CHECK(evaluate(vm, R"SQ(
+        if (KinokoMods.IsCampaignSaveMissing("probe") || KinokoMods.IsCampaignSaveMissing("dir"))
+            throw "existing session entry";
+    )SQ"));
+    std::error_code link_error;
+    fs::create_symlink(saves / "missing", saves / "campaign-link.dat", link_error);
+    if (!link_error)
+        CHECK(evaluate(vm, "if (KinokoMods.IsCampaignSaveMissing(\"link\")) throw \"dangling link\";"));
+    fs::rename(saves, root / "retained-saves");
+    CHECK(evaluate(vm, "if (KinokoMods.IsCampaignSaveMissing(\"probe\")) throw \"lost save directory\";"));
+    CHECK(kinoko::runtime::parse_options(1, args, error));
+    fs::current_path(original);
+    CHECK(sq_gettop(vm) == top);
     CHECK(evaluate(vm,R"SQ(
         foreach(kind in ["stage","enemy","boss","transformation"]) {
             if(KinokoMods.List(kind)[0]!="probe:test") throw "id";
