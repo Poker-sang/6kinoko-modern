@@ -1,4 +1,3 @@
-#include "kinoko/legacy_memory.hpp"
 // Compile-only handoff: no game or local contract execution by the agent.
 #include "kinoko/map_chip_cache.hpp"
 #include "kinoko/act_host.h"
@@ -12,7 +11,6 @@
 #include <cstring>
 #include <cstdlib>
 using namespace kinoko::map;
-using kinoko::legacy::address;
 extern "C" {
 unsigned char kinoko_chip_quad_methods_storage,kinoko_color_methods_storage,kinoko_map_layout_methods_storage,kinoko_map_color_methods_storage;
 KinokoGraphics kinoko_graphics{};
@@ -102,18 +100,32 @@ int main() {
     CHECK(find_chip_sprite(layout,definition(chips[3]))->texture==2); // retry missing texture
     CHECK(set_chip_rectangle(layout,1,16,0,32,16));
     Placement placement{};placement.chip_id=1;placement.visible=1;placement.alpha=0.5f;placement.left=10;placement.top=20;
-    kinoko_native_buffer_replace((void*)(uintptr_t)(address(&map.placements)), &placement, sizeof(placement));
+    kinoko_native_buffer_replace(&map.placements, &placement, sizeof(placement));
     map.alpha=1;map.scale=2;map.max_chip_width=map.max_chip_height=32;
     CHECK(kinoko_map_update_visible(layout,0,0,100,100)==0 && map.render_count==1);
     CHECK(map.render_quads.begin[0].positions[0].x==26 && map.render_quads.begin[0].positions[0].y==48);
     CHECK(map.render_quads.begin[0].vertices[0].color==0x7fffffffu);
     CHECK(map.chip_sprites.begin[1].quad.positions[0].x==0 && map.chip_sprites.begin[1].quad.vertices[0].color==0xffffffffu);
     CHECK(set_chip_rectangle(layout,1,32,0,32,16));
-    auto *clone=reinterpret_cast<LayoutRecord*>((int32_t)(intptr_t)kinoko_clone_map_layout((KinokoActLayout*)(uintptr_t)(address(&map)), nullptr));
+    CHECK(!kinoko_clone_map_layout(nullptr, nullptr));
+    // Fail on the last buffer after earlier clone allocations have succeeded.
+    const auto indices = map.chip_indices;
+    map.chip_indices.begin = nullptr;
+    CHECK(!kinoko_clone_map_layout(layout, nullptr));
+    map.chip_indices = indices;
+    map.chip_indices.end = indices.begin;
+    ++map.chip_indices.begin;
+    CHECK(!kinoko_clone_map_layout(layout, nullptr));
+    map.chip_indices = indices;
+    CHECK(map.chip_indices.begin[1] == 1 && map.chip_sprites.begin[1].valid);
+    auto* cloned_layout = kinoko_clone_map_layout(layout, nullptr);
+    CHECK(cloned_layout);
+    auto* clone = reinterpret_cast<LayoutRecord*>(cloned_layout);
     CHECK(clone->chip_sprites.begin!=map.chip_sprites.begin && clone->chip_definitions.begin!=map.chip_definitions.begin);
     CHECK(clone->changed_chips.begin!=map.changed_chips.begin && clone->changed_chips.begin[0]==map.changed_chips.begin[0]);
     CHECK(clone->cached_chip_resource==map.cached_chip_resource && clone->suppress_next_binding==1);
-    kinoko_clear_map_layout((KinokoActLayout*)(uintptr_t)(address(clone)));std::free(clone);
+    kinoko_clear_map_layout(cloned_layout);
+    std::free(clone);
     CHECK(map.chip_sprites.begin[1].valid && map.changed_chips.begin[0]==definition(chips[3]));
     flush_changed_chips(layout);
     auto *previous=map.chip_sprites.begin;
@@ -124,7 +136,7 @@ int main() {
     CHECK(set_chip_rectangle(layout,1,0,0,0,-16)); // signed/zero dimensions are valid original inputs
     flush_changed_chips(layout);
     CHECK(map.chip_sprites.begin[1].quad.positions[3].y==-16);
-    kinoko_clear_map_layout((KinokoActLayout*)(uintptr_t)(address(&map)));
+    kinoko_clear_map_layout(layout);
     CHECK(!map.chip_sprites.begin && !map.chip_definitions.begin && !map.changed_chips.begin && !map.chip_indices.begin);
     CHECK(resource.data.get()==&data && textures[0].handle==1); // cache never owns MCD/textures
     return 0;
