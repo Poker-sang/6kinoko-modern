@@ -120,15 +120,19 @@ uint64_t checkpoint() {
 namespace {
 namespace fs = std::filesystem;
 
+// Once all streams are open, file identity also catches hard links and case aliases.
+bool aliases_session_file(const fs::path& file, const fs::path& replay, const fs::path& log,
+                          const fs::path& branch) {
+    return fs::exists(file) && (fs::equivalent(file, replay) || fs::equivalent(file, log) ||
+                                (!branch.empty() && fs::equivalent(file, branch)));
+}
+
 void open_details(const fs::path& replay, const fs::path& log, const fs::path& branch) {
     const char* path = SDL_getenv("KINOKO_REPLAY_DETAILS");
     if (!path) return;
 
-    // All active streams now exist. Check file identity (including hard links)
-    // before opening the optional log in truncating mode.
     const auto file = fs::u8path(path);
-    if (fs::exists(file) && (fs::equivalent(file, replay) || fs::equivalent(file, log) ||
-                             (!branch.empty() && fs::equivalent(file, branch))))
+    if (aliases_session_file(file, replay, log, branch))
         throw std::runtime_error("Replay details must differ from the recording, status and branch files");
 
     const char* first = SDL_getenv("KINOKO_REPLAY_DETAILS_FROM");
@@ -141,6 +145,27 @@ void start_writer(const fs::path& path, const std::string& identity, const char*
     if (fs::exists(path)) throw std::runtime_error(conflict);
     output.open(path, std::ios::binary);
     writer = std::make_unique<kinoko::replay::Writer>(output, identity);
+}
+
+void export_snapshot() {
+    const auto& options = kinoko::runtime::options();
+    const auto& recording = options.recording.empty() ? options.tas_output : options.recording;
+    const auto temporary = options.tas_dir / "recording.tmp";
+    const auto destination = options.tas_dir / "recording.krec";
+    // Both truncating the temporary and replacing the destination can destroy a session file.
+    if (aliases_session_file(temporary, recording, options.status, options.playback) ||
+        aliases_session_file(destination, recording, options.status, options.playback))
+        throw std::runtime_error("Replay snapshot must differ from active session files");
+
+    output.flush();
+    std::ifstream prefix(recording, std::ios::binary);
+    if (!writer || !output || !prefix) throw std::runtime_error("Cannot read recording prefix");
+    std::ofstream exported(temporary, std::ios::binary);
+    if (!exported) throw std::runtime_error("Cannot open recording snapshot");
+    writer->snapshot(prefix, exported);
+    exported.close();
+    if (!exported) throw std::runtime_error("Cannot close recording snapshot");
+    fs::rename(temporary, destination);
 }
 }
 
@@ -214,16 +239,7 @@ bool kinoko_replay_begin_frame() {
             for(;;) {
                 if(!kinoko::tas::boundary(frame_index,reader?reader->count():0,mode==Mode::Record)){quit();return false;}
                 if(kinoko::tas::take_snapshot_request()) {
-                    const auto& options=kinoko::runtime::options();
-                    const auto temporary=options.tas_dir/"recording.tmp",destination=options.tas_dir/"recording.krec";
-                    output.flush();
-                    std::ifstream prefix(options.recording.empty()?options.tas_output:options.recording,std::ios::binary);
-                    std::ofstream exported(temporary,std::ios::binary|std::ios::trunc);
-                    if(!writer || !prefix || !exported)throw std::runtime_error("Cannot open recording snapshot");
-                    writer->snapshot(prefix,exported);
-                    exported.close();
-                    if (!exported) throw std::runtime_error("Cannot close recording snapshot");
-                    std::filesystem::rename(temporary,destination);
+                    export_snapshot();
                     continue;
                 }
                 if(!kinoko::tas::take_control())break;

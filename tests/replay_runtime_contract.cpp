@@ -190,6 +190,21 @@ int main() {
         CHECK(scenario ? (errors==prior_errors+1 && status().find("FAILED at frame 2")!=std::string::npos):
             (errors==prior_errors && status().find("COMPLETED 4 frames")!=std::string::npos));
     }
+    // A snapshot must not truncate an active stream even with a custom --record path.
+    {
+        const auto run = root / "snapshot-conflict";
+        fs::create_directory(run);
+        const auto recording = run / "recording.tmp";
+        CHECK(parse({"contract", "--save-dir", run.u8string(), "--record", recording.u8string(),
+                     "--replay-status", (run / "status.txt").u8string(), "--replay-identity", std::string(64, 'a'),
+                     "--tas-dir", run.u8string(), "--tas-output", recording.u8string()}));
+        CHECK(reset() && kinoko_replay_start());
+        std::ofstream(run / "command.txt") << "1 snapshot 0\n";
+        CHECK(!kinoko_replay_begin_frame());
+        CHECK(!kinoko_replay_finish(false));
+        CHECK(status().find("Replay snapshot must differ") != std::string::npos);
+        CHECK(fs::file_size(recording) == 80 && !fs::exists(run / "recording.krec"));
+    }
     // TAS branch: validate two source frames, pause, take over and release jump.
     const auto tas=root/"tas";fs::create_directory(tas);
     std::vector<std::string> args={"contract","--save-dir",tas.u8string(),"--replay",(root/"record/session.krec").u8string(),
