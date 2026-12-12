@@ -591,7 +591,7 @@ int32_t kinoko_host_clear_sound(void);
 
 int32_t kinoko_host_show_message(const char* text);
 
-int32_t kinoko_host_sleep(int32_t dwMilliseconds);
+int32_t kinoko_host_sleep(int32_t milliseconds);
 
 int32_t kinoko_host_milliseconds(void);
 
@@ -731,7 +731,6 @@ extern int32_t kinoko_layer_set_pair[2*sizeof(void*)/sizeof(int32_t)];
 
 extern int32_t kinoko_layer_get_pair[2*sizeof(void*)/sizeof(int32_t)];
 
-extern int32_t kinoko_script_void_result_identity;
 
 extern struct SquirrelObjectMethods kinoko_squirrel_object_methods_storage;
 

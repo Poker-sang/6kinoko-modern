@@ -165,7 +165,6 @@ int32_t kinoko_layer_set_pair[2*sizeof(void*)/sizeof(int32_t)] = {0, 0};
 
 int32_t kinoko_layer_get_pair[2*sizeof(void*)/sizeof(int32_t)] = {0, 0};
 
-int32_t kinoko_script_void_result_identity;
 
 int32_t __fastcall kinoko_act_layer_associate_method(KinokoActLayer* receiver, void* unused_edx) {
     using Associate = int32_t (__fastcall*)(KinokoActLayer*,void*);
@@ -278,37 +277,25 @@ static int32_t kinoko_install_root_integer_delegate(void *object) {
     return result;
 }
 
-static int32_t kinoko_script_show_message(const char* text) {
-    return SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,"Message",text,kinoko::platform::host().window()) ? 1 : 0;
-}
-
 int32_t kinoko_host_show_message(const char* text) {
-    return kinoko_script_show_message(text);
+    return SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Message", text,
+                                    kinoko::platform::host().window()) ? 1 : 0;
 }
 
-static int32_t kinoko_script_sleep(uint32_t milliseconds) {
-    kinoko_clock_delay(milliseconds);
-    return (int32_t)(intptr_t)&kinoko_script_void_result_identity;
-}
-
-int32_t kinoko_host_sleep(int32_t dwMilliseconds) {
-    return kinoko_script_sleep((uint32_t)dwMilliseconds);
-}
-
-static int32_t kinoko_script_milliseconds(void) {
-    return (int32_t)kinoko_simulation_milliseconds();
+int32_t kinoko_host_sleep(int32_t milliseconds) {
+    kinoko_clock_delay(static_cast<uint32_t>(milliseconds));
+    return 0;
 }
 
 int32_t kinoko_host_milliseconds(void) {
-    return kinoko_script_milliseconds();
-}
-
-static int32_t kinoko_script_close_window(void) {
-    SDL_Event quit{};quit.type=SDL_EVENT_QUIT;SDL_PushEvent(&quit);return 0;
+    return static_cast<int32_t>(kinoko_simulation_milliseconds());
 }
 
 int32_t kinoko_host_close_window(void) {
-    return kinoko_script_close_window();
+    SDL_Event quit{};
+    quit.type = SDL_EVENT_QUIT;
+    SDL_PushEvent(&quit);
+    return 0;
 }
 
 intptr_t kinoko_compile_file_native(struct SQVM* vm) {
