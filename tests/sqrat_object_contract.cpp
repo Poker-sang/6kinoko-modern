@@ -14,7 +14,7 @@ using namespace bridge_test;
 int released = 0, capture_calls = 0, error_handler_calls = 0;
 SQInteger release(SQUserPointer, SQInteger) { ++released; return 0; }
 SQInteger captured(HSQUIRRELVM vm) {
-    require(receiver == address(vm), "native receiver follows actual child VM");
+    require(receiver == vm, "native receiver follows actual child VM");
     require(sq_gettop(vm) == 3, "one user argument plus receiver plus capture");
     ++capture_calls;
     SQUserPointer payload = nullptr;
@@ -25,7 +25,7 @@ SQInteger captured(HSQUIRRELVM vm) {
     return 1;
 }
 SQInteger plain(HSQUIRRELVM vm) { require(sq_gettop(vm) == 1, "zero capture count"); sq_pushinteger(vm, 99); return 1; }
-SQInteger handler(HSQUIRRELVM vm) { require(receiver == address(vm), "error handler VM receiver"); ++error_handler_calls; return 0; }
+SQInteger handler(HSQUIRRELVM vm) { require(receiver == vm, "error handler VM receiver"); ++error_handler_calls; return 0; }
 
 void virtual_entries(HSQUIRRELVM vm) {
     Top restore(vm);

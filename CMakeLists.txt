@@ -580,7 +580,7 @@ add_test(NAME game_lifecycle_contract COMMAND kinoko_game_lifecycle_contract)
 add_executable(kinoko_game_script_contract tests/game_script_contract.cpp)
 target_include_directories(kinoko_game_script_contract PRIVATE include
     "${KINOKO_SQUIRREL2_ROOT}/include" "${KINOKO_SQUIRREL2_ROOT}/squirrel")
-target_link_libraries(kinoko_game_script_contract PRIVATE kinoko_squirrel_cpp_vm kinoko_legacy_abi)
+target_link_libraries(kinoko_game_script_contract PRIVATE kinoko_squirrel_cpp_vm)
 target_link_options(kinoko_game_script_contract PRIVATE /OPT:REF /OPT:ICF)
 add_test(NAME game_script_contract COMMAND kinoko_game_script_contract)
 
@@ -924,7 +924,7 @@ add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 
 kinoko_add_compatibility_contracts(
     script_callback_status string_atlas input_device act_key_clone act_association map_chip_cache collision_support
-    pat_animation audio_runtime act_callback_ownership squirrel_source_vm
+    pat_animation audio_runtime act_callback_ownership squirrel_source_vm game_script
 )
 # This Windows-only fixture runs in PowerShell, without a corresponding binary.
 set_tests_properties(replay_session_contract PROPERTIES LABELS compatibility)

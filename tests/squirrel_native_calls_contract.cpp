@@ -21,7 +21,7 @@ Native native;
 
 int32_t __cdecl set_name(int32_t self, const char* value) {
     require(self == address(&native) && std::string(value) == "name", "explicit cdecl receiver/string");
-    require(receiver == address(active_vm), "cdecl callback active VM receiver");
+    require(receiver == active_vm, "cdecl callback active VM receiver");
     ++native_calls; return 98;
 }
 int32_t __cdecl set_three(int32_t self, int32_t a, int32_t b, int32_t c) {
@@ -168,11 +168,11 @@ void ownership(HSQUIRRELVM vm) {
     require(consumed == saved_consumed+5 && released == saved_released+7,"failure does not create/leak external handles");
 }
 SQInteger read_property(HSQUIRRELVM vm) {
-    require(receiver == address(vm) && sq_gettop(vm)==1,"getter receiver and frame");
+    require(receiver == vm && sq_gettop(vm)==1,"getter receiver and frame");
     sq_pushinteger(vm,property_value); return 1;
 }
 SQInteger write_property(HSQUIRRELVM vm) {
-    require(receiver == address(vm) && sq_gettop(vm)==2,"setter receiver and frame");
+    require(receiver == vm && sq_gettop(vm)==2,"setter receiver and frame");
     property_value=get_integer(vm,2); return 0;
 }
 SQInteger fail_property(HSQUIRRELVM vm) { return sq_throwerror(vm,"inner failure"); }

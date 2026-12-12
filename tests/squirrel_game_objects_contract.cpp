@@ -36,7 +36,8 @@ SQInteger release_native(SQUserPointer value, SQInteger) {
 SQInteger release_userdata(SQUserPointer, SQInteger) { ++releases; return 0; }
 HSQOBJECT empty() { HSQOBJECT value; sq_resetobject(&value); return value; }
 SQVM* exchange_vm(SQVM* value) {
-    const auto previous=address(kinoko_primary_vm); kinoko_primary_vm=pointer<SQVM>((int32_t)(intptr_t)value); receiver=(int32_t)(intptr_t)value; return reinterpret_cast<SQVM*>(static_cast<uintptr_t>(previous));
+    receiver = value;
+    return std::exchange(kinoko_primary_vm, value);
 }
 void destroy(Pair& value) {
     auto old=value.get(); sq_release(value.vm,&old); value.write(empty());
@@ -255,7 +256,7 @@ int main() {
     try {
         for(int pass=0;pass<8;++pass) {
             Machine machine; auto vm=machine.get();
-            kinoko_primary_vm=reinterpret_cast<SQVM*>(vm); receiver=address(vm); kinoko_sq_set_context_exchange(exchange_vm);
+            kinoko_primary_vm = vm; receiver = vm; kinoko_sq_set_context_exchange(exchange_vm);
             constructors(vm); resource_roots(vm); callbacks(vm); embedded(vm); values(vm); callback_call(vm); text_scripts(vm);
             sq_newthread(vm,64); HSQUIRRELVM child=nullptr; sq_getthread(vm,-1,&child);
             embedded(child); callbacks(child);

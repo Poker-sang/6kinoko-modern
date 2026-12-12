@@ -37,19 +37,19 @@ extern "C" {
 void kinoko_trace(const char*) {}
 void kinoko_trace_i32(const char*,int32_t) {}
 void kinoko_trace_squirrel_name(const char*,int32_t) {}
-const void* kinoko_squirrel_object_vtable() { return reinterpret_cast<const void*>(0x12345678); }
+const void* kinoko_squirrel_object_vtable() { static const int table = 0; return &table; }
 void * kinoko_sqplus_object_initialize(void * id) { kinoko::script::ObjectView(id).initialize(kinoko_squirrel_object_vtable()); return id; }
 void * kinoko_sqplus_object_copy_construct(void * out, const void * source) {
     kinoko::script::ObjectView(out).initialize(kinoko_squirrel_object_vtable());
-    auto v=kinoko::script::ObjectView(source).value(); sq_addref(vm,&v); kinoko::script::ObjectView(out).write(v); return (void *)(intptr_t)(out);
+    auto v=kinoko::script::ObjectView(source).value(); sq_addref(vm,&v); kinoko::script::ObjectView(out).write(v); return out;
 }
 void * kinoko_sqplus_object_assign(void * destination, const void * source) {
-    const kinoko::script::ObjectView dst((int32_t)(intptr_t)(destination)),src((int32_t)(intptr_t)(source));
+    const kinoko::script::ObjectView dst(destination), src(source);
     auto incoming=src.value(),old=dst.value(); sq_addref(vm,&incoming); sq_release(vm,&old); dst.write(incoming); return destination;
 }
 void*  kinoko_sqplus_object_destroy(void * id) {
-    const kinoko::script::ObjectView object((int32_t)(intptr_t)(id)); auto v=object.value();
-    releases.push_back(v._type); sq_release(vm,&v); object.reset(); return (void*)(intptr_t)((int32_t)(intptr_t)(id));
+    const kinoko::script::ObjectView object(id); auto v=object.value();
+    releases.push_back(v._type); sq_release(vm,&v); object.reset(); return id;
 }
 int32_t  kinoko_sqplus_object_raw_set_name(void * table, const char* key, const void * object) {
     kinoko::script::ObjectView(table).push(vm); sq_pushstring(vm,key,-1); kinoko::script::ObjectView(object).push(vm);
@@ -61,7 +61,9 @@ SQVM* kinoko_actor_default_vm() { return vm; }
 KinokoScriptCallback* kinoko_game_global_callback() { return &callback; }
 KinokoCollisionState* kinoko_game_collision_state() { return reinterpret_cast<KinokoCollisionState*>(&collision_token); }
 void kinoko_game_initialize_callback(KinokoScriptCallback* result) {
-    result->vm=vm; (int32_t)(intptr_t)(kinoko_sqplus_object_initialize((void *)(&result->environment))); (int32_t)(intptr_t)(kinoko_sqplus_object_initialize((void *)(&result->closure)));
+    result->vm = vm;
+    kinoko_sqplus_object_initialize(&result->environment);
+    kinoko_sqplus_object_initialize(&result->closure);
     sq_pushroottable(vm); result->environment=retain(borrow(-1)); sq_pop(vm,1);
 }
 KinokoActor* kinoko_actor_manager_create(KinokoActorManager* owner,const KinokoOwnedObjectWords* closure,
@@ -78,7 +80,7 @@ int32_t kinoko_collision_reset(KinokoCollisionState* state,KinokoActorManager* o
 KinokoActor* kinoko_collision_register_map(KinokoCollisionState*,KinokoActLayout* layout) { return layout ? reinterpret_cast<KinokoActor*>(&actor) : nullptr; }
 KinokoActLayout* kinoko_map_lookup_layout(KinokoMapManager* map,const char*) { require(map==objects.map,"map receiver"); return missing_layer ? nullptr : reinterpret_cast<KinokoActLayout*>(&layout_token); }
 int32_t kinoko_map_create_actors(KinokoActorManager*,KinokoActLayout*,const KinokoSquirrelObject* environment) {
-    require(kinoko::script::ObjectView(const_cast<KinokoSquirrelObject*>(environment)).value()._type==OT_TABLE,"map environment"); ++map_creations; return 19;
+    require(kinoko::script::ObjectView(environment).value()._type==OT_TABLE,"map environment"); ++map_creations; return 19;
 }
 int32_t kinoko_map_create_events(KinokoMapManager* map,SQVM* machine,const char*,const KinokoSquirrelObject*,const KinokoSquirrelObject*) {
     require(map==objects.map && machine==vm,"event receiver"); ++event_creations; return 23;
@@ -92,9 +94,9 @@ void* kinoko_clear_render_queue() { return 0; }
 void* kinoko_scene_create_render_layer(const char*) { return &layout_token; }
 }
 namespace {
-void register_entry(const char* name,int32_t (*entry)(SQVM*),const void* target) {
+void register_entry(const char* name, SQFUNCTION entry, const void* target) {
     sq_pushroottable(vm); sq_pushstring(vm,name,-1);
-    const auto id=address(target); std::memcpy(sq_newuserdata(vm,4),&id,4);
+    std::memcpy(sq_newuserdata(vm, sizeof(target)), &target, sizeof(target));
     sq_newclosure(vm,entry,1); sq_newslot(vm,-3,SQFalse); sq_pop(vm,1);
 }
 void api_contract() {
@@ -111,19 +113,26 @@ void api_contract() {
     kinoko_script_set_init(0x2a,retain(fn),retain(env)); expect_last_release_order();
     sq_pushobject(vm,env); sq_pushstring(vm,"Init002a",-1);
     require(SQ_SUCCEEDED(sq_get(vm,-2)) && sq_gettype(vm,-1)==OT_CLOSURE,"Init hexadecimal name"); sq_pop(vm,2);
-    kinoko_sqplus_object_initialize((void *)(actor.script_object.data()));
+    kinoko_sqplus_object_initialize(actor.script_object.data());
     auto actor_value=retain(env); std::memcpy(actor.script_object.data(),&actor_value,sizeof(actor_value));
     KinokoOwnedObjectWords result{};
+    const auto before_null = releases.size();
+    require(!kinoko_script_create_actor(nullptr, retain(fn), 1.25f, -2.5f, 3.0f, retain(env)),
+        "missing result skips creation");
+    require(!created && releases.size() == before_null + 2, "missing result still consumes both arguments");
+    expect_last_release_order();
     kinoko_script_create_actor(&result,retain(fn),1.25f,-2.5f,3.0f,retain(env));
     require(result.type==OT_TABLE && created==1,"successful actor reference"); expect_last_release_order();
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(&result)));
+    kinoko_sqplus_object_destroy(&result);
     fail_actor=true;
     kinoko_script_create_actor(&result,retain(fn),1.25f,-2.5f,3.0f,retain(env));
     require(result.type==OT_NULL && created==2,"failed actor returns null"); expect_last_release_order();
     fail_actor=false;
     require(kinoko_script_create_map_actors("layer",retain(env))==19 && map_creations==1,"map actor dispatch");
     missing_layer=true;
+    const auto before_missing = releases.size();
     require(kinoko_script_create_map_actors("missing",retain(env))==0 && map_creations==1,"missing layer consumes argument");
+    require(releases.size() == before_missing + 1 && releases.back() == OT_TABLE, "missing layer releases its environment");
     missing_layer=false;
     require(kinoko_script_create_event("event",retain(fn),retain(env))==23 && event_creations==1,"event dispatch"); expect_last_release_order();
     pat_result=1; require(kinoko_script_load_animation("data/actor/test.pat")==1,"PAT success result");
@@ -132,12 +141,18 @@ void api_contract() {
     map_result=0x101; require(kinoko_script_load_map("map")==1,"map true normalized");
     register_entry("create",kinoko_script_create_actor_entry,reinterpret_cast<const void*>(kinoko_script_create_actor));
     register_entry("setUpdate",kinoko_script_global_update_entry,reinterpret_cast<const void*>(kinoko_script_set_global_update));
+    receiver = sq_newthread(vm, 64);
+    require(receiver && receiver != vm, "distinct outer VM receiver");
     evaluate(vm,"local f=function() {}; local e={}; local a=create(f,1.25,-2.5,3.0,e); if(typeof a!=\"table\") throw \"actor result\"; setUpdate(f,e);");
     require(created==3,"actual VM native adapter");
     evaluate(vm,"setUpdate(null, {});");
     require(callback.closure.type==OT_NULL && callback.environment.type==OT_TABLE,"non closure restores default environment");
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(&callback.closure))); (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(&callback.environment)));
-    (int32_t)(intptr_t)(kinoko_sqplus_object_destroy((void *)(actor.script_object.data()))); sq_pop(vm,2);
+    receiver = nullptr;
+    sq_pop(vm, 1);
+    kinoko_sqplus_object_destroy(&callback.closure);
+    kinoko_sqplus_object_destroy(&callback.environment);
+    kinoko_sqplus_object_destroy(actor.script_object.data());
+    sq_pop(vm, 2);
     top(vm,0,"balanced API and adapter frames");
 }
 }

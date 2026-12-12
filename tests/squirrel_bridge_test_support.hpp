@@ -8,20 +8,23 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace bridge_test {
+#if INTPTR_MAX == INT32_MAX
 using kinoko::script::address;
 using kinoko::script::pointer;
+#endif
 inline void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message); // Also executes in Release.
 }
-inline thread_local int32_t receiver = 0x12345678;
+inline thread_local SQVM* receiver = nullptr;
 inline SQVM* exchange_receiver(SQVM* vm) {
-    const auto old = receiver; receiver = (int32_t)(intptr_t)vm; return reinterpret_cast<SQVM*>(static_cast<uintptr_t>(old));
+    return std::exchange(receiver, vm);
 }
 class Machine final {
 public:
-    Machine() : vm_(pointer<SQVM>(((int32_t)(uintptr_t)kinoko_sq_open(64)))) {
+    Machine() : vm_(kinoko_sq_open(64)) {
         require(vm_ != nullptr, "open source VM");
         kinoko_sq_set_context_exchange(exchange_receiver);
     }
@@ -46,9 +49,11 @@ public:
     void write(const HSQOBJECT& o) { std::memcpy(words.data(), &o, sizeof(o)); }
     void push() const { sq_pushobject(vm, get()); }
     int32_t* data() { return words.data(); }
+#if INTPTR_MAX == INT32_MAX
     int32_t id() { return address(words.data()); }
+#endif
     HSQUIRRELVM vm;
-    std::array<int32_t, 2> words;
+    std::array<int32_t, sizeof(HSQOBJECT) / sizeof(int32_t)> words;
 };
 class Top final {
 public:
@@ -72,15 +77,17 @@ inline void evaluate(HSQUIRRELVM vm, const char* source, Pair* result = nullptr)
         "bridge-contract", SQFalse)), "compile source contract");
     sq_pushroottable(vm);
     const auto saved_receiver = receiver;
-    const auto status = kinoko_sq_call((SQVM*)(uintptr_t)(address(vm)), 1, SQTrue, SQFalse);
+    const auto status = kinoko_sq_call(vm, 1, SQTrue, SQFalse);
     if (SQ_FAILED(status)) last_error(vm);
     require(SQ_SUCCEEDED(status), "execute source contract");
     require(receiver == saved_receiver, "nested source call restores receiver");
     if (result) result->capture();
 }
+#if INTPTR_MAX == INT32_MAX
 inline std::array<int32_t, 5> wrapper(HSQUIRRELVM vm, const Pair& value) {
     return {0x11111111, address(vm), value.words[0], value.words[1], 0};
 }
+#endif
 inline SQInteger get_integer(HSQUIRRELVM vm, SQInteger index = -1) {
     SQInteger value; require(SQ_SUCCEEDED(sq_getinteger(vm, index, &value)), "integer result"); return value;
 }

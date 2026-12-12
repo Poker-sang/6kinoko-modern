@@ -40,7 +40,8 @@ int32_t kinoko_actor_clear_script(KinokoActor *receiver_actor) {
 }
 namespace {
 SQVM* exchange_vm(SQVM* value) {
-    const auto previous = address(kinoko_primary_vm); kinoko_primary_vm = pointer<SQVM>((int32_t)(intptr_t)value); receiver = (int32_t)(intptr_t)value; return reinterpret_cast<SQVM*>(static_cast<uintptr_t>(previous));
+    receiver = value;
+    return std::exchange(kinoko_primary_vm, value);
 }
 struct ControlFixture : boost::detail::sp_counted_base {
     ControlFixture(int strong, int weak) {
@@ -204,7 +205,7 @@ int main() {
     try {
         for (int pass = 0; pass < 8; ++pass) {
             Machine machine; auto* vm = machine.get();
-            kinoko_primary_vm = reinterpret_cast<SQVM*>(vm); receiver = address(vm);
+            kinoko_primary_vm = vm; receiver = vm;
             kinoko_sq_set_context_exchange(exchange_vm);
             initialize_key(vm); controls(); lifecycle(vm);
             ObjectView(&step_key).release(vm); ObjectView(&step_key).reset();
