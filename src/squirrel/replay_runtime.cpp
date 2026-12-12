@@ -142,7 +142,7 @@ void open_details(const fs::path& replay, const fs::path& log, const fs::path& b
 }
 
 void start_writer(const fs::path& path, const std::string& identity, const char* conflict) {
-    if (fs::exists(path)) throw std::runtime_error(conflict);
+    if (fs::symlink_status(path).type() != fs::file_type::not_found) throw std::runtime_error(conflict);
     output.open(path, std::ios::binary);
     writer = std::make_unique<kinoko::replay::Writer>(output, identity);
 }
@@ -316,6 +316,10 @@ bool kinoko_replay_finish(bool game_started) {
                 if (!output) throw std::runtime_error("Cannot close replay recording");
                 completed = true;
             }
+            if (!failed && kinoko::tas::enabled()) {
+                if (game_started) kinoko::tas::finish();
+                else kinoko::tas::failure("TAS session aborted");
+            }
         } catch (const std::exception& e) { fail(e.what()); }
         const char* outcome = failed ? "FAILED " : completed ? "COMPLETED " : "ABORTED ";
         note(outcome + std::to_string(frame_index) + " frames");
@@ -323,7 +327,6 @@ bool kinoko_replay_finish(bool game_started) {
         reader.reset();
         kinoko_simulation_enable(0);
         mode = Mode::Off;
-        if (!failed) kinoko::tas::finish();
     }
     if (output.is_open()) output.close();
     if (input.is_open()) input.close();

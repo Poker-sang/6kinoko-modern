@@ -5,6 +5,7 @@
 #include "kinoko/runtime_clock.h"
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <iostream>
 #include <chrono>
@@ -69,6 +70,39 @@ int main(){
         kinoko::tas::set_flush_handler(nullptr);
         check(kinoko::tas::requested_preview()==0 && kinoko::tas::publish_preview(frame));
     }
+    auto contents = [](const fs::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto last_state = contents(root / "state.txt");
+    check(!last_state.empty() && fs::create_directory(root / "state.tmp"));
+    command("1 target 1");
+    kinoko::tas::start();
+    bool rejected_state = false;
+    try { kinoko::tas::boundary(0, 3, false); }
+    catch (const std::runtime_error& e) { rejected_state = std::string(e.what()) == "Cannot publish TAS state"; }
+    check(rejected_state && contents(root / "state.txt") == last_state);
+    kinoko::tas::shutdown();
+    fs::rename(root / "state.tmp", root / "blocked-state");
+
+    const auto last_image = contents(root / "image.rgba");
+    check(!last_image.empty() && fs::create_directory(root / "image.tmp"));
+    command("1 seek 2");
+    kinoko::tas::start();
+    check(kinoko::tas::boundary(0, 3, false));
+    kinoko::tas::completed(2);
+    const uint32_t pixel = 0xff012345;
+    kinoko::tas::image(2, 1, 1, &pixel);
+    auto failed_preview = std::async(std::launch::async, [] {
+        try { kinoko::tas::boundary(2, 3, false); }
+        catch (const std::runtime_error& e) { return std::string(e.what()) == "Cannot publish TAS preview"; }
+        return false;
+    });
+    if (failed_preview.wait_for(std::chrono::seconds(3)) != std::future_status::ready) kinoko::tas::shutdown();
+    check(failed_preview.get() && contents(root / "image.rgba") == last_image);
+    kinoko::tas::shutdown();
+    fs::rename(root / "image.tmp", root / "blocked-image");
+
     const auto limit = kinoko::replay::maximum_frames;
     for (bool live : {true, false}) {
         const auto total = live ? 0 : limit;

@@ -2,14 +2,17 @@
 #include "kinoko/runtime_options.hpp"
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_iostream.h>
+#include <SDL3/SDL_stdinc.h>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 namespace kinoko::runtime {
 namespace {
 Options settings;
 constexpr const char* bridge_files[] = {
-    "capabilities.txt", "error.txt", "state.tmp", "state.txt", "image.tmp", "image.rgba",
+    "capabilities.tmp", "capabilities.txt", "error.tmp", "error.txt",
+    "state.tmp", "state.txt", "image.tmp", "image.rgba",
     "shortcut.tmp", "seek-profile.txt", "command.txt", "input.txt", "edit.bin"
 };
 bool same_file(const std::filesystem::path& first, const std::filesystem::path& second) {
@@ -19,6 +22,25 @@ bool same_file(const std::filesystem::path& first, const std::filesystem::path& 
     if (std::filesystem::equivalent(first, second, error)) return true;
     // Resolve existing parent links even when an output file does not exist yet.
     return std::filesystem::weakly_canonical(first) == std::filesystem::weakly_canonical(second);
+}
+
+bool bridge_path(const std::filesystem::path& file, const std::filesystem::path& directory) {
+    if (file.empty() || directory.empty()) return false;
+    const auto name = file.filename().u8string();
+    const bool local = same_file(file.parent_path(), directory);
+    for (const char* reserved : bridge_files) {
+        // The output may not exist yet. Reserve control names independently
+        // of case in the bridge itself, including on case-insensitive volumes.
+        if (local && SDL_strcasecmp(name.c_str(), reserved) == 0) return true;
+        if (same_file(file, directory / reserved)) return true;
+    }
+    // The editor consumes shortcut-<sequence>.txt in addition to the fixed files.
+    constexpr std::string_view prefix = "shortcut-", suffix = ".txt";
+    if (!local || name.size() <= prefix.size() + suffix.size() ||
+        SDL_strncasecmp(name.c_str(), prefix.data(), prefix.size()) != 0 ||
+        SDL_strcasecmp(name.c_str() + name.size() - suffix.size(), suffix.data()) != 0) return false;
+    const auto digits = std::string_view(name).substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+    return digits.find_first_not_of("0123456789") == std::string_view::npos;
 }
 
 void validate_session(const Options& parsed) {
@@ -45,12 +67,10 @@ void validate_session(const Options& parsed) {
 
     // The bridge publishes capabilities before the replay input is opened. Its
     // failure path can write error and state files even when startup aborts.
-    for (const char* name : bridge_files) {
-        const auto bridge = parsed.tas_dir / name;
-        if (same_file(bridge, parsed.status) || same_file(bridge, recording ? parsed.recording : parsed.playback) ||
-            (playing && same_file(bridge, parsed.tas_output)))
-            throw std::runtime_error(std::string("Replay paths conflict with TAS bridge file: ") + name);
-    }
+    for (const auto* file : {&parsed.status, recording ? &parsed.recording : &parsed.playback,
+                             playing ? &parsed.tas_output : nullptr})
+        if (file && bridge_path(*file, parsed.tas_dir))
+            throw std::runtime_error("Replay paths conflict with TAS bridge file: " + file->filename().u8string());
 }
 }
 
@@ -59,9 +79,8 @@ const Options& options() { return settings; }
 bool is_tas_bridge_file(const std::filesystem::path& path) {
     if (settings.tas_dir.empty()) return false;
     const auto file = std::filesystem::absolute(path);
-    for (const char* name : bridge_files)
-        if (same_file(file, settings.tas_dir / name)) return true;
-    return same_file(file, settings.tas_dir / "recording.tmp") ||
+    return bridge_path(file, settings.tas_dir) ||
+           same_file(file, settings.tas_dir / "recording.tmp") ||
            same_file(file, settings.tas_dir / "recording.krec");
 }
 

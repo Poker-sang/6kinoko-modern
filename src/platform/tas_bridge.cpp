@@ -8,6 +8,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <string_view>
 #include <sstream>
 #include <limits>
 #include <vector>
@@ -26,6 +27,7 @@ uint64_t shortcut_sequence=0;
 std::atomic<uint32_t> speed_percent{100};
 std::atomic<bool> fast_seek{false};
 std::atomic<uint64_t> fast_target{0},preview_request{0},preview_completed{0};
+std::atomic<uint64_t> preview_failed{UINT64_MAX};
 uint64_t next_frame_ns=0;
 uint64_t next_fast_command_poll=0;
 uint64_t last_command_frame=0;
@@ -53,11 +55,15 @@ void end_profile(uint64_t frames) {
     out<<"---\n";profile_start=0;
 }
 uint64_t sequence=0,target=1;
-uint64_t published_sequence=UINT64_MAX,last_publish_ns=0;
+struct PublishedState {
+    uint64_t sequence = UINT64_MAX;
+    uint64_t frames = 0, total = 0, time_ns = 0;
+    std::string_view phase;
+};
+PublishedState published;
 bool takeover=false,free_run=false;
 bool snapshot_requested=false;
 uint64_t last_input=0;uint32_t mask=0;
-std::string phase;
 EditPlan edits;
 void (*flush_handler)()=nullptr;
 const auto& directory(){return runtime::options().tas_dir;}
@@ -67,24 +73,31 @@ bool close_and_replace(std::ofstream& out, const std::filesystem::path& temporar
     out.close();
     if (!out) return false;
     std::error_code ec;
-    std::filesystem::rename(temporary, destination, ec);
-    return !ec;
+    for (unsigned attempt = 0;; ++attempt) {
+        std::filesystem::rename(temporary, destination, ec);
+        if (!ec) return true;
+        // A Windows reader can briefly block replacement. Retry the rename
+        // without rewriting the frame or flushing the recording again.
+        if (attempt >= 15 || (ec != std::errc::permission_denied &&
+                              ec != std::errc::device_or_resource_busy)) return false;
+        SDL_Delay(2);
+    }
 }
-void publish(uint64_t frames,uint64_t total,const char* state) {
-    const std::string key=std::to_string(sequence)+" "+std::to_string(frames)+" "+std::to_string(total)+" "+state;
-    if(phase==key)return;
-    if(flush_handler && (std::string(state)=="paused" || std::string(state)=="live-paused"))flush_handler();
-    const auto now=SDL_GetTicksNS();
+bool publish(uint64_t frames, uint64_t total, std::string_view phase) {
+    const bool acknowledged = sequence == published.sequence;
+    if (acknowledged && frames == published.frames && total == published.total && phase == published.phase)
+        return true;
+    if (flush_handler && (phase == "paused" || phase == "live-paused")) flush_handler();
+    const auto now = SDL_GetTicksNS();
     // Progress is UI telemetry; command acknowledgements and pauses are exact.
-    if(sequence==published_sequence && (std::string(state)=="playing" || std::string(state)=="live") && now-last_publish_ns<16000000)return;
+    const bool progress = acknowledged && (phase == "playing" || phase == "live");
+    if (progress && now - published.time_ns < 16000000) return true;
     const auto path = directory() / "state.tmp";
     std::ofstream out(path);
-    out << "KTAS1 " << key << '\n';
-    if (close_and_replace(out, path, directory() / "state.txt")) {
-        phase = key;
-        published_sequence = sequence;
-        last_publish_ns = now;
-    }
+    out << "KTAS1 " << sequence << ' ' << frames << ' ' << total << ' ' << phase << '\n';
+    if (!close_and_replace(out, path, directory() / "state.txt")) return progress;
+    published = {sequence, frames, total, now, phase};
+    return true;
 }
 }
 bool enabled(){return !directory().empty();}
@@ -121,9 +134,10 @@ void start(){
     next_fast_command_poll=0;
     last_command_frame=0;
     const auto* profile=SDL_getenv("KINOKO_TAS_PROFILE");profile_enabled=profile && std::string(profile)=="1";profile_start=0;
-    stopping=false;count=0;sequence=0;target=1;takeover=false;free_run=false;mask=0;last_input=0;phase.clear();edits={};speed_percent=100;next_frame_ns=0;
+    stopping=false;count=0;sequence=0;target=1;takeover=false;free_run=false;mask=0;last_input=0;edits={};speed_percent=100;next_frame_ns=0;
     fast_seek=false;fast_target=0;preview_request=0;preview_completed=0;audio::mute_output(false);
-    published_sequence=UINT64_MAX;last_publish_ns=0;
+    published = {};
+    preview_failed = UINT64_MAX;
     snapshot_requested=false;
     focus_requested=false;
     window_mask = 0;
@@ -131,10 +145,11 @@ void start(){
     previous_keys = {};
     const auto plan=directory()/"edit.bin";
     if(std::filesystem::exists(plan)){std::ifstream in(plan,std::ios::binary);edits.read(in);}
-    std::ofstream capabilities(directory() / "capabilities.txt");
+    const auto temporary = directory() / "capabilities.tmp";
+    std::ofstream capabilities(temporary);
     capabilities << "KTAS1 edits-v1 edits-v2 pacing-v1 pacing-075-v1 seek-fast-v1 snapshot-v1 focus-v1 shortcuts-v1\n";
-    capabilities.close();
-    if (!capabilities) throw std::runtime_error("Cannot publish TAS capabilities");
+    if (!close_and_replace(capabilities, temporary, directory() / "capabilities.txt"))
+        throw std::runtime_error("Cannot publish TAS capabilities");
 }
 bool fast_seeking(){return fast_seek.load();}
 bool publish_preview(uint64_t frames){return !fast_seeking() || frames>=fast_target.load();}
@@ -216,6 +231,8 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
         const bool advance=free_run || frames<target;
         if(profile_tick)profile_time(ProfileStage::boundary_io,SDL_GetTicksNS()-profile_tick);
         if(focus_requested.load()){SDL_Delay(1);continue;}
+        if (!advance && preview_failed.load() == frames && preview_completed.load() != frames)
+            throw std::runtime_error("Cannot publish TAS preview");
         if(!advance && fast_seeking()) {
             // Cancellation must expose the actual last simulated frame, too.
             if(preview_completed.load()!=frames) {
@@ -224,7 +241,8 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
             fast_seek=false;preview_request=0;next_frame_ns=0;audio::mute_output(false);
             end_profile(frames);
         }
-        publish(frames,total,advance?(live?"live":"playing"):(live?"live-paused":"paused"));
+        if (!publish(frames, total, advance ? (live ? "live" : "playing") : (live ? "live-paused" : "paused")))
+            throw std::runtime_error("Cannot publish TAS state");
         if(advance && !live && !edits.masks.empty() && frames==edits.first)takeover=true;
         if(takeover)return true; // Runtime changes mode, then re-enters this boundary.
         if(advance)return true;
@@ -245,8 +263,21 @@ uint32_t input_mask() {
 }
 void completed(uint64_t frames){count=frames;}
 uint64_t frame_number(){return count.load();}
-void failure(const std::string& message) {shutdown();if(enabled()){std::ofstream out(directory()/"error.txt");out<<message;publish(count,0,"failed");}}
-void finish(){shutdown();if(enabled())publish(count,0,"finished");}
+void failure(const std::string& message) {
+    shutdown();
+    if (!enabled()) return;
+    const auto temporary = directory() / "error.tmp";
+    std::ofstream out(temporary);
+    out << message;
+    // Either file can be the reason we are here. Try both independently.
+    close_and_replace(out, temporary, directory() / "error.txt");
+    publish(count, 0, "failed");
+}
+void finish() {
+    shutdown();
+    if (enabled() && !publish(count, 0, "finished"))
+        throw std::runtime_error("Cannot publish final TAS state");
+}
 void image(uint64_t frames,uint32_t width,uint32_t height,const void* rgba) {
     if (!enabled() || !rgba || !width || !height || width > 4096 || height > 4096) return;
     const auto path = directory() / "image.tmp";
@@ -260,5 +291,6 @@ void image(uint64_t frames,uint32_t width,uint32_t height,const void* rgba) {
     number(height, 4);
     out.write(static_cast<const char*>(rgba), size_t(width) * height * 4);
     if (close_and_replace(out, path, directory() / "image.rgba")) preview_completed = frames;
+    else preview_failed = frames;
 }
 }

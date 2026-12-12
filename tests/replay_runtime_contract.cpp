@@ -157,8 +157,13 @@ int main() {
         };
         const auto branch = aliases / "branch.krec";
         CHECK(!tas_paths(bridge / "capabilities.txt", log, branch));
+        CHECK(!tas_paths(bridge / "capabilities.tmp", log, branch));
         CHECK(!tas_paths(recording, bridge / "error.txt", branch));
+        CHECK(!tas_paths(recording, bridge / "error.tmp", branch));
         CHECK(!tas_paths(recording, log, bridge / "state.tmp"));
+        CHECK(!tas_paths(recording, log, bridge / "STATE.TMP"));
+        CHECK(!tas_paths(recording, log, bridge / "shortcut-1.txt"));
+        CHECK(tas_paths(recording, aliases / "state.tmp", bridge / "shortcut-notes.txt"));
         if (!link_error) {
             fs::create_hard_link(recording, bridge / "capabilities.txt");
             CHECK(!tas_paths(recording, log, branch));
@@ -173,6 +178,16 @@ int main() {
         CHECK(bytes(blocked / "error.txt").find("Cannot publish TAS capabilities") != std::string::npos);
         CHECK(!fs::exists(branch));
         CHECK(bytes(recording)==original_recording && !fs::exists(log));
+
+        const auto dangling = aliases / "dangling.krec";
+        const auto missing = aliases / "unrelated.dat";
+        std::error_code symlink_error;
+        fs::create_symlink(missing, dangling, symlink_error);
+        if (!symlink_error) {
+            CHECK(parse(arguments("--record", dangling, aliases / "dangling.log")));
+            CHECK(!kinoko_replay_start() && !kinoko_replay_finish(false));
+            CHECK(fs::is_symlink(dangling) && !fs::exists(missing));
+        }
 
         // A diagnostic path is resolved after startup changes the working directory.
         CHECK(parse(arguments("--replay", recording, log)));
@@ -216,6 +231,24 @@ int main() {
         CHECK(kinoko_replay_finish() == (scenario == 0));
         CHECK(scenario ? (errors==prior_errors+1 && status().find("FAILED at frame 2")!=std::string::npos):
             (errors==prior_errors && status().find("COMPLETED 4 frames")!=std::string::npos));
+    }
+    // The final state is an acknowledgement. Distinguish an aborted session
+    // from a completed recording whose acknowledgement cannot be published.
+    for (bool started : {false, true}) {
+        const auto run = root / (started ? "finish-error" : "abort");
+        fs::create_directory(run);
+        const auto recording = run / "branch.krec";
+        CHECK(parse({"contract", "--save-dir", run.u8string(), "--record", recording.u8string(),
+                     "--replay-status", (run / "status.txt").u8string(), "--replay-identity", std::string(64, 'a'),
+                     "--tas-dir", run.u8string(), "--tas-output", recording.u8string()}));
+        CHECK(reset() && kinoko_replay_start() && kinoko_replay_begin_frame());
+        kinoko_replay_end_frame();
+        if (started) fs::create_directory(run / "state.tmp");
+        CHECK(!kinoko_replay_finish(started));
+        CHECK(bytes(run / "error.txt").find(started ? "Cannot publish final TAS state" : "TAS session aborted")
+              != std::string::npos);
+        CHECK(bytes(run / "state.txt").find("finished") == std::string::npos);
+        CHECK(status().find(started ? "FAILED 1 frames" : "ABORTED 1 frames") != std::string::npos);
     }
     // A snapshot must not truncate an active stream even with a custom --record path.
     {
