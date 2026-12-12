@@ -2,8 +2,8 @@
 #include "kinoko/runtime_clock.h"
 #include <sstream>
 #include <cstdio>
-#include <functional>
 #include <limits>
+#include <stdexcept>
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"replay contract line %d\n",__LINE__);return 1;}}while(0)
 int main() {
     using namespace kinoko::replay;
@@ -44,6 +44,34 @@ int main() {
         auto damaged=encoded;damaged[offset]^=1;CHECK(rejects(damaged,identity));
     }
     CHECK(rejects(encoded+"trailing",identity));
+    // Both streams validate independently. A later replacement of the
+    // second frame must be detected before overwriting the caller's output.
+    std::stringstream changed;
+    Writer replacement(changed, identity);
+    replacement.append(a);
+    replacement.append(a);
+    replacement.finish();
+    Reader valid_replacement(changed, identity);
+    CHECK(valid_replacement.count() == 2 && changed.str().size() == encoded.size());
+    std::istringstream mutable_input(encoded, std::ios::binary);
+    Reader verified(mutable_input, identity);
+    CHECK(verified.next(read) && same_checkpoint(read, a));
+    const auto position = mutable_input.tellg();
+    mutable_input.str(changed.str());
+    mutable_input.seekg(position);
+    read = b;
+    bool rejected_change = false;
+    try { verified.next(read); }
+    catch (const std::runtime_error&) { rejected_change = true; }
+    CHECK(rejected_change && same_checkpoint(read, b));
+
+    std::stringstream many, snapshot_bytes;
+    Writer long_writer(many, identity);
+    for (int i = 0; i < 316; ++i) long_writer.append(a);
+    std::istringstream long_prefix(many.str(), std::ios::binary);
+    long_writer.snapshot(long_prefix, snapshot_bytes);
+    long_writer.finish();
+    CHECK(snapshot_bytes.str().size() > 65536 && snapshot_bytes.str() == many.str());
     kinoko_simulation_enable(1);CHECK(kinoko_simulation_milliseconds()==1000);
     kinoko_simulation_frame(59);CHECK(kinoko_simulation_milliseconds()==1983);
     kinoko_simulation_frame(60);CHECK(kinoko_simulation_milliseconds()==2000);

@@ -4,6 +4,7 @@
 #include <istream>
 #include <ostream>
 #include <string>
+#include <vector>
 
 namespace kinoko::replay {
 inline constexpr uint32_t version=1;
@@ -31,9 +32,11 @@ public:
     // Validates the complete stream and footer before any game code executes.
     Reader(std::istream&,const std::string& identity);
     bool next(Frame&);
-    uint64_t count() const {return total_;}
+    uint64_t count() const { return checksums_.size(); }
 private:
-    std::istream& in_;uint64_t total_=0,index_=0;
+    std::istream& in_;
+    std::vector<uint64_t> checksums_;
+    std::size_t index_ = 0;
 };
 bool same_checkpoint(const Frame& expected,const Frame& actual);
 }
