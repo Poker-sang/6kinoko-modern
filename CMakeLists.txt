@@ -312,6 +312,7 @@ add_library(kinoko_squirrel_cpp_vm STATIC
     src/reconstructed/act_map.cpp
     src/reconstructed/act_layout.cpp
     src/squirrel/act_binding.cpp
+    src/squirrel/act_view_binding.cpp
     src/squirrel/squirrel_legacy_api.cpp
     src/squirrel/squirrel_host_compat.cpp
     src/squirrel/squirrel_vm_bootstrap.cpp
@@ -704,6 +705,7 @@ set_source_files_properties(
     src/reconstructed/act_document_clone.cpp
     src/reconstructed/map_loading.cpp
     src/squirrel/act_binding.cpp
+    src/squirrel/act_view_binding.cpp
     PROPERTIES COMPILE_OPTIONS "/EHsc-")
 
 add_executable(kinoko_act_layer_contract

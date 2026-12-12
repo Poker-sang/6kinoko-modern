@@ -4,8 +4,7 @@
 #include "kinoko/act_resource_records.hpp"
 #include "kinoko/act_runtime.h"
 #include "kinoko/act_texture_resource.hpp"
-#include "kinoko/map_chip_cache.hpp"
-#include "kinoko/map_render.h"
+#include "kinoko/map_layout_records.hpp"
 #include "kinoko/script_callbacks.h"
 #include "kinoko/script_file.h"
 #include "kinoko/squirrel_game_objects.h"
@@ -36,17 +35,16 @@ const KinokoActHostSymbols* kinoko_act_host_symbols() {
     static const KinokoActHostSymbols symbols{};
     return &symbols;
 }
-kinoko_mcd_data* kinoko_map_cached_chip_data(KinokoActLayout*) { return nullptr; }
-kinoko_mcd_data* kinoko_map_query_chip_data(KinokoActLayout*) { return nullptr; }
+kinoko_mcd_chip* kinoko_mcd_find_chip(kinoko_mcd_data* data, uint32_t id) {
+    for (uint32_t i = 0; i < data->chip_count; ++i)
+        if (data->chips[i].chip_id == id) return &data->chips[i];
+    return nullptr;
 }
-// Unused methods referenced by the chip and mesh class registrations.
-namespace kinoko::map {
-void prepare_placements(KinokoActLayout*) {}
-bool set_chip_rectangle(KinokoActLayout*, int32_t, int16_t, int16_t, int16_t, int16_t) { return false; }
+int32_t kinoko_publish_mesh_resource_class(SQVM*, void*, int32_t*) { return 0; }
 }
+int32_t kinoko_publish_chip_resource_class(SQVM*, void*, int32_t*) { return 0; }
 namespace kinoko::mesh {
 const void* resource_methods() { static int tag; return &tag; }
-int32_t replace_texture(Resource*, const char*, KinokoActResource*) { return 0; }
 }
 namespace {
 using namespace bridge_test;

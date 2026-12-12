@@ -26,6 +26,7 @@
 // Recovered ACT behavior with typed C++ storage and explicit script boundaries.
 #include "kinoko/act_runtime.h"
 #include "kinoko/act_host.h"
+#include "act_binding_detail.hpp"
 #include "kinoko/diagnostics.h"
 #include "kinoko/memory_access.hpp"
 #include "kinoko/legacy_string.hpp"
@@ -68,6 +69,10 @@
 #include <string>
 #include <vector>
 
+using kinoko::act::binding::get_game_integer;
+using kinoko::act::binding::LocalScriptObject;
+using kinoko::act::binding::native_instance_argument;
+
 namespace {
 const int32_t* pair_bytes(const int32_t* p) { return p; }
 int32_t* pair_bytes(int32_t* p) { return p; }
@@ -76,11 +81,6 @@ template<size_t N> int32_t* pair_bytes(std::array<int32_t,N>& p) { return p.data
 template<class T> intptr_t pair_data(const T& p) { return kinoko::script::data_bits(kinoko::script::pair::read(pair_bytes(p))); }
 template<class D,class S> void copy_pair(D& out,const S& in) { kinoko::script::pair::write(pair_bytes(out),kinoko::script::pair::read(pair_bytes(in))); }
 kinoko::act::ScriptValueStorage pair_storage(const int32_t* p) { kinoko::act::ScriptValueStorage out{}; copy_pair(out,p); return out; }
-SQRESULT get_game_integer(SQVM* vm,SQInteger index,int32_t* out) {
-    SQInteger value{}; const auto result=sq_getinteger(vm,index,&value);
-    if(SQ_SUCCEEDED(result)) *out=static_cast<int32_t>(value);
-    return result;
-}
 }
 
 namespace {
@@ -485,15 +485,6 @@ struct DynamicLayerDelete {
         kinoko_act_layer_clear(reinterpret_cast<KinokoActLayer*>(layer));
         std::free(layer);
     }
-};
-struct LocalScriptObject {
-    kinoko::act::LayerObjectRecord object;
-    explicit LocalScriptObject(SQVM* vm)
-        : object{kinoko_act_host_symbols()->sq_object_vtable, vm, {static_cast<int32_t>(OT_NULL)}, 0, {}} {}
-    LocalScriptObject(const LocalScriptObject&) = delete;
-    LocalScriptObject& operator=(const LocalScriptObject&) = delete;
-    ~LocalScriptObject() { kinoko_sqrat_release_pair(object.vm, data()); }
-    int32_t* data() noexcept { return object.value.data(); }
 };
 
 // 451F30: inactive players return zero, while an absent layer returns -1.
@@ -1114,40 +1105,10 @@ extern "C" int32_t __fastcall kinoko_method_register_map_layout(KinokoActLayout*
     return kinoko_bind_original_layout(layout, true);
 }
 
-namespace {
-template<class T> T* native_instance_argument(SQVM* vm, int32_t* index = nullptr) {
-    void* value = nullptr;
-    if (SQ_FAILED(sq_getinstanceup(vm, 1, &value, nullptr)) || !value ||
-        (index && SQ_FAILED(get_game_integer(vm, 2, index)))) return nullptr;
-    return static_cast<T*>(value);
-}
-}
-
 intptr_t kinoko_map_chip_count(SQVM* vm) {
     auto* layout = native_instance_argument<KinokoActLayout>(vm);
     if (!layout) return 0;
     sq_pushinteger(vm, kinoko::map::placement_count(layout));
-    return 1;
-}
-
-intptr_t kinoko_map_get_chip_layout(SQVM* vm) {
-    int32_t index = -1;
-    auto* layout = native_instance_argument<KinokoActLayout>(vm, &index);
-    if (!layout) return 0;
-    if (index < 0 || index >= kinoko::map::placement_count(layout)) {
-        sq_pushnull(vm);
-        return 1;
-    }
-    kinoko::act::ScriptRoot root(vm);
-    if (!root) return 0;
-    LocalScriptObject klass(vm), instance(vm);
-    // A scripted _get can replace or shorten the placement buffer.
-    auto* placement = get_pair(root.get(), "ChipLayout", klass.data())
-        ? kinoko::map::placement_at(layout, index) : nullptr;
-    if (placement && kinoko_create_unbound_instance(vm, klass.data(), placement, instance.data()))
-        sq_pushobject(vm, kinoko::script::pair::read(instance.data()));
-    else
-        sq_pushnull(vm);
     return 1;
 }
 
@@ -1382,34 +1343,6 @@ extern "C" int32_t kinoko_register_map_layout_class(SQVM* machine) {
     });
 }
 
-
-intptr_t kinoko_resource_get_chip_info(SQVM* vm) {
-    int32_t id = 0;
-    auto* resource = native_instance_argument<KinokoActResource>(vm, &id);
-    if (!resource) return 0;
-    const auto key = static_cast<uint32_t>(id);
-    const auto& data = kinoko::act::chip_resource(resource).data;
-    const auto* found = data && data->chips ? kinoko_mcd_find_chip(data.get(), key) : nullptr;
-    if (!found) {
-        sq_pushnull(vm);
-        return 1;
-    }
-    const auto index = static_cast<uint32_t>(found - data->chips);
-    kinoko::act::ScriptRoot root(vm);
-    LocalScriptObject instance(vm), klass(vm);
-    // _get may reload the shared data. Reuse only the index if the ID still matches.
-    if (root && get_pair(root.get(), "ChipInfo", klass.data()) && data && data->chips) {
-        auto* chip = index < data->chip_count && data->chips[index].chip_id == key
-            ? &data->chips[index] : kinoko_mcd_find_chip(data.get(), key);
-        if (chip && kinoko_create_unbound_instance(vm, klass.data(), chip->bytes, instance.data())) {
-            sq_pushobject(vm, kinoko::script::pair::read(instance.data()));
-            return 1;
-        }
-    }
-    sq_pushnull(vm);
-    return 1;
-}
-
 intptr_t kinoko_resource_set_chip_flag(SQVM* vm) {
     auto* resource = native_instance_argument<KinokoActResource>(vm);
     SQInteger id = 0, flag = -1;
@@ -1477,23 +1410,6 @@ extern "C" int32_t kinoko_register_chip_resource_class(SQVM* machine) {
 extern "C" int32_t __fastcall kinoko_method_register_chip_resource(
     void* receiver, void *, SQVM* vm) {
     return kinoko_register_chip_resource_class(vm);
-}
-
-int32_t kinoko_get_act_resource_class(SQVM* vm, KinokoActResource* resource, int32_t* out) {
-    if (!vm || !resource || !out) return 0;
-    const auto* methods = kinoko::memory::load<const void*>(resource);
-    const bool mesh = methods == kinoko::mesh::resource_methods();
-    if (!mesh && methods != kinoko_act_host_symbols()->chip_resource_vtable) {
-        if (kinoko_resource2d_class_pair[0] != OT_CLASS || !pair_data(kinoko_resource2d_class_pair))
-            return 0;
-        copy_pair(out, kinoko_resource2d_class_pair);
-        kinoko_sqrat_retain_pair(vm, out);
-        return 1;
-    }
-    kinoko::act::ScriptRoot root(vm);
-    if (!root) return 0;
-    return mesh ? kinoko_publish_mesh_resource_class(vm, root.get(), out)
-                : kinoko_publish_chip_resource_class(vm, root.get(), out);
 }
 
 // Resource Object/Table publication recovered from 4467E0/446920 and the
