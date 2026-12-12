@@ -38,6 +38,17 @@ void validate_session(const Options& parsed) {
     // A recording writes only to --record; --tas-output is for playback branches.
     if (playing && (same_file(parsed.tas_output, parsed.playback) || same_file(parsed.tas_output, parsed.status)))
         throw std::runtime_error("--tas-output must differ from the replay input and status files");
+
+    // The bridge publishes capabilities before the replay input is opened. Its
+    // failure path can write error and state files even when startup aborts.
+    for (const char* name : {"capabilities.txt", "error.txt", "state.tmp", "state.txt",
+                             "image.tmp", "image.rgba", "shortcut.tmp", "seek-profile.txt",
+                             "command.txt", "input.txt", "edit.bin"}) {
+        const auto bridge = parsed.tas_dir / name;
+        if (same_file(bridge, parsed.status) || same_file(bridge, recording ? parsed.recording : parsed.playback) ||
+            (playing && same_file(bridge, parsed.tas_output)))
+            throw std::runtime_error(std::string("Replay paths conflict with TAS bridge file: ") + name);
+    }
 }
 }
 

@@ -56,10 +56,14 @@ std::string phase;
 EditPlan edits;
 void (*flush_handler)()=nullptr;
 const auto& directory(){return runtime::options().tas_dir;}
-bool replace(const std::filesystem::path& temporary,const std::filesystem::path& destination) {
-    // Readers can keep the previous complete file until the rename succeeds.
+bool close_and_replace(std::ofstream& out, const std::filesystem::path& temporary,
+                       const std::filesystem::path& destination) {
+    // A buffered write can first report failure on close. Keep the last complete file.
+    out.close();
+    if (!out) return false;
     std::error_code ec;
-    std::filesystem::rename(temporary,destination,ec);return !ec;
+    std::filesystem::rename(temporary, destination, ec);
+    return !ec;
 }
 void publish(uint64_t frames,uint64_t total,const char* state) {
     const std::string key=std::to_string(sequence)+" "+std::to_string(frames)+" "+std::to_string(total)+" "+state;
@@ -68,9 +72,14 @@ void publish(uint64_t frames,uint64_t total,const char* state) {
     const auto now=SDL_GetTicksNS();
     // Progress is UI telemetry; command acknowledgements and pauses are exact.
     if(sequence==published_sequence && (std::string(state)=="playing" || std::string(state)=="live") && now-last_publish_ns<16000000)return;
-    auto path=directory()/"state.tmp";
-    {std::ofstream out(path);out<<"KTAS1 "<<key<<'\n';if(!out)return;}
-    if(replace(path,directory()/"state.txt")){phase=key;published_sequence=sequence;last_publish_ns=now;}
+    const auto path = directory() / "state.tmp";
+    std::ofstream out(path);
+    out << "KTAS1 " << key << '\n';
+    if (close_and_replace(out, path, directory() / "state.txt")) {
+        phase = key;
+        published_sequence = sequence;
+        last_publish_ns = now;
+    }
 }
 }
 bool enabled(){return !directory().empty();}
@@ -93,9 +102,10 @@ void pump_window(SDL_Window* window) {
         // The editor owns takeover/recovery; queue an intent, never mutate
         // recording mode locally. Unique files retain clicks while it is busy.
         const auto id=++shortcut_sequence;
-        const auto temporary=directory()/"shortcut.tmp";
-        {std::ofstream out(temporary);out<<"KTASKEY1 "<<id<<" toggle-recording\n";}
-        replace(temporary,directory()/("shortcut-"+std::to_string(id)+".txt"));
+        const auto temporary = directory() / "shortcut.tmp";
+        std::ofstream out(temporary);
+        out << "KTASKEY1 " << id << " toggle-recording\n";
+        close_and_replace(out, temporary, directory() / ("shortcut-" + std::to_string(id) + ".txt"));
     }
     const bool step=focused&&keys[SDL_SCANCODE_F10],toggle=focused&&keys[SDL_SCANCODE_F9];
     if(step&&!prev_step)window_command=1;
@@ -115,7 +125,10 @@ void start(){
     focus_requested=false;
     const auto plan=directory()/"edit.bin";
     if(std::filesystem::exists(plan)){std::ifstream in(plan,std::ios::binary);edits.read(in);}
-    std::ofstream capabilities(directory()/"capabilities.txt");capabilities<<"KTAS1 edits-v1 edits-v2 pacing-v1 pacing-075-v1 seek-fast-v1 snapshot-v1 focus-v1 shortcuts-v1\n";
+    std::ofstream capabilities(directory() / "capabilities.txt");
+    capabilities << "KTAS1 edits-v1 edits-v2 pacing-v1 pacing-075-v1 seek-fast-v1 snapshot-v1 focus-v1 shortcuts-v1\n";
+    capabilities.close();
+    if (!capabilities) throw std::runtime_error("Cannot publish TAS capabilities");
 }
 bool fast_seeking(){return fast_seek.load();}
 bool publish_preview(uint64_t frames){return !fast_seeking() || frames>=fast_target.load();}
@@ -212,11 +225,17 @@ uint64_t frame_number(){return count.load();}
 void failure(const std::string& message) {shutdown();if(enabled()){std::ofstream out(directory()/"error.txt");out<<message;publish(count,0,"failed");}}
 void finish(){shutdown();if(enabled())publish(count,0,"finished");}
 void image(uint64_t frames,uint32_t width,uint32_t height,const void* rgba) {
-    if(!enabled() || !width || !height || width>4096 || height>4096)return;
-    auto path=directory()/"image.tmp";
-    {std::ofstream out(path,std::ios::binary);out.write("KTASIMG1",8);
-    auto number=[&](uint64_t n,int size){for(int i=0;i<size;i++)out.put(char(n>>(8*i)));};
-    number(frames,8);number(width,4);number(height,4);out.write(static_cast<const char*>(rgba),size_t(width)*height*4);if(!out)return;}
-    if(replace(path,directory()/"image.rgba"))preview_completed=frames;
+    if (!enabled() || !rgba || !width || !height || width > 4096 || height > 4096) return;
+    const auto path = directory() / "image.tmp";
+    std::ofstream out(path, std::ios::binary);
+    out.write("KTASIMG1", 8);
+    auto number = [&](uint64_t n, int size) {
+        for (int i = 0; i < size; ++i) out.put(char(n >> (8 * i)));
+    };
+    number(frames, 8);
+    number(width, 4);
+    number(height, 4);
+    out.write(static_cast<const char*>(rgba), size_t(width) * height * 4);
+    if (close_and_replace(out, path, directory() / "image.rgba")) preview_completed = frames;
 }
 }

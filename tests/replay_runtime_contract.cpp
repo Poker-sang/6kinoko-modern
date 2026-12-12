@@ -145,6 +145,30 @@ int main() {
             args.insert(args.end(),{"--tas-dir",aliases.u8string(),"--tas-output",branch.u8string()});
             CHECK(!parse(args));
         }
+        const auto bridge = aliases / "bridge";
+        fs::create_directory(bridge);
+        auto tas_paths = [&](const fs::path& source, const fs::path& status, const fs::path& output) {
+            auto args = arguments("--replay", source, status);
+            args.insert(args.end(), {"--tas-dir", bridge.u8string(), "--tas-output", output.u8string()});
+            return parse(args);
+        };
+        const auto branch = aliases / "branch.krec";
+        CHECK(!tas_paths(bridge / "capabilities.txt", log, branch));
+        CHECK(!tas_paths(recording, bridge / "error.txt", branch));
+        CHECK(!tas_paths(recording, log, bridge / "state.tmp"));
+        if (!link_error) {
+            fs::create_hard_link(recording, bridge / "capabilities.txt");
+            CHECK(!tas_paths(recording, log, branch));
+        }
+        const auto blocked = aliases / "blocked";
+        fs::create_directories(blocked / "capabilities.txt");
+        auto blocked_args = arguments("--replay", recording, log);
+        blocked_args.insert(blocked_args.end(), {"--tas-dir", blocked.u8string(), "--tas-output", branch.u8string()});
+        CHECK(parse(blocked_args));
+        CHECK(!kinoko_replay_start());
+        CHECK(!kinoko_replay_finish(false));
+        CHECK(bytes(blocked / "error.txt").find("Cannot publish TAS capabilities") != std::string::npos);
+        CHECK(!fs::exists(branch));
         CHECK(bytes(recording)==original_recording && !fs::exists(log));
 
         // A diagnostic path is resolved after startup changes the working directory.
