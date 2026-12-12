@@ -55,7 +55,7 @@ KinokoActor* kinoko_actor_create_map_instance(KinokoActorManager*, const KinokoS
 }
 }
 
-int main() {
+int main() try {
     Machine machine;
     auto* vm = kinoko_primary_vm = machine.get();
     ManagerRecord storage{};
@@ -70,8 +70,11 @@ int main() {
     sq_pushstring(vm, "change_buffer", -1);
     sq_newclosure(vm, change_buffer, 0);
     require(SQ_SUCCEEDED(sq_newslot(vm, -3, SQFalse)), "register callback");
+    evaluate(vm, "return function(id, l, t, r, b) { ::change_buffer(id); };", &handler);
+    sq_pushstring(vm, "Init0001", -1);
+    handler.push();
+    require(SQ_SUCCEEDED(sq_newslot(vm, -3, SQFalse)), "register initializer");
     root.capture();
-    evaluate(vm, "Init0001 <- function() {}; return function(id,l,t,r,b) { change_buffer(id); };", &handler);
     const kinoko::script::ObjectStorage environment{kinoko_squirrel_object_vtable(), root.get()};
     const kinoko::script::ObjectStorage callback{kinoko_squirrel_object_vtable(), handler.get()};
     const auto create = [&] {
@@ -95,4 +98,7 @@ int main() {
     top(vm, base, "callbacks restore the VM stack");
     kinoko_map_containers_destroy(manager);
     kinoko_primary_vm = nullptr;
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "map activation: %s\n", error.what());
+    return 1;
 }
