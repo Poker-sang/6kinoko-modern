@@ -8,6 +8,10 @@
 namespace kinoko::runtime {
 namespace {
 Options settings;
+constexpr const char* bridge_files[] = {
+    "capabilities.txt", "error.txt", "state.tmp", "state.txt", "image.tmp", "image.rgba",
+    "shortcut.tmp", "seek-profile.txt", "command.txt", "input.txt", "edit.bin"
+};
 bool same_file(const std::filesystem::path& first, const std::filesystem::path& second) {
     if (first.empty() || second.empty()) return false;
     if (first == second) return true;
@@ -41,9 +45,7 @@ void validate_session(const Options& parsed) {
 
     // The bridge publishes capabilities before the replay input is opened. Its
     // failure path can write error and state files even when startup aborts.
-    for (const char* name : {"capabilities.txt", "error.txt", "state.tmp", "state.txt",
-                             "image.tmp", "image.rgba", "shortcut.tmp", "seek-profile.txt",
-                             "command.txt", "input.txt", "edit.bin"}) {
+    for (const char* name : bridge_files) {
         const auto bridge = parsed.tas_dir / name;
         if (same_file(bridge, parsed.status) || same_file(bridge, recording ? parsed.recording : parsed.playback) ||
             (playing && same_file(bridge, parsed.tas_output)))
@@ -53,6 +55,15 @@ void validate_session(const Options& parsed) {
 }
 
 const Options& options() { return settings; }
+
+bool is_tas_bridge_file(const std::filesystem::path& path) {
+    if (settings.tas_dir.empty()) return false;
+    const auto file = std::filesystem::absolute(path);
+    for (const char* name : bridge_files)
+        if (same_file(file, settings.tas_dir / name)) return true;
+    return same_file(file, settings.tas_dir / "recording.tmp") ||
+           same_file(file, settings.tas_dir / "recording.krec");
+}
 
 bool parse_options(int argc, char** argv, std::string& error) {
     settings = {};

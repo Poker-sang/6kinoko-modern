@@ -439,6 +439,7 @@ if(MSVC)
     target_link_options(kinoko_replay_runtime_contract PRIVATE /OPT:REF /OPT:ICF)
 endif()
 add_test(NAME replay_runtime_contract COMMAND kinoko_replay_runtime_contract)
+set_tests_properties(replay_runtime_contract PROPERTIES TIMEOUT 60)
 if(WIN32)
     add_test(NAME replay_session_contract COMMAND powershell -NoProfile -ExecutionPolicy Bypass
         -File "${CMAKE_SOURCE_DIR}/tests/replay_session_contract.ps1"

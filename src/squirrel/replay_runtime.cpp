@@ -132,8 +132,8 @@ void open_details(const fs::path& replay, const fs::path& log, const fs::path& b
     if (!path) return;
 
     const auto file = fs::u8path(path);
-    if (aliases_session_file(file, replay, log, branch))
-        throw std::runtime_error("Replay details must differ from the recording, status and branch files");
+    if (aliases_session_file(file, replay, log, branch) || kinoko::runtime::is_tas_bridge_file(file))
+        throw std::runtime_error("Replay details must differ from the recording, status, branch and TAS files");
 
     const char* first = SDL_getenv("KINOKO_REPLAY_DETAILS_FROM");
     details_from = first ? std::stoull(first) : 0;
@@ -156,6 +156,8 @@ void export_snapshot() {
     if (aliases_session_file(temporary, recording, options.status, options.playback) ||
         aliases_session_file(destination, recording, options.status, options.playback))
         throw std::runtime_error("Replay snapshot must differ from active session files");
+    if (fs::symlink_status(temporary).type() != fs::file_type::not_found)
+        throw std::runtime_error("Replay snapshot temporary file already exists");
 
     output.flush();
     std::ifstream prefix(recording, std::ios::binary);
@@ -165,6 +167,14 @@ void export_snapshot() {
     writer->snapshot(prefix, exported);
     exported.close();
     if (!exported) throw std::runtime_error("Cannot close recording snapshot");
+    // The prefix was reopened by name. A same-size edit or replacement must
+    // not displace a valid snapshot before the editor can check it.
+    {
+        std::ifstream saved(temporary, std::ios::binary);
+        const kinoko::replay::Reader verified(saved, options.identity);
+        if (verified.count() != frame_index)
+            throw std::runtime_error("Replay snapshot frame count differs");
+    }
     fs::rename(temporary, destination);
 }
 }
@@ -302,6 +312,8 @@ bool kinoko_replay_finish(bool game_started) {
         try {
             if (game_started && writer && !failed) {
                 writer->finish();
+                output.close();
+                if (!output) throw std::runtime_error("Cannot close replay recording");
                 completed = true;
             }
         } catch (const std::exception& e) { fail(e.what()); }

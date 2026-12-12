@@ -9,6 +9,7 @@ struct Options {
 };
 const Options& options();
 bool parse_options(int argc, char** argv, std::string& error);
+bool is_tas_bridge_file(const std::filesystem::path& path);
 // Empty on an invalid path; never fall back to the ordinary save directory.
 std::string save_path(const char* name);
 }

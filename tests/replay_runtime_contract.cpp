@@ -67,6 +67,10 @@ bool parse(std::vector<std::string> arguments) {
     return kinoko::runtime::parse_options(static_cast<int>(argv.size()), argv.data(), error);
 }
 std::string status() {const auto& p=kinoko::runtime::options().status;std::ifstream in(p.empty()?std::filesystem::path("replay-status.txt"):p);return {std::istreambuf_iterator<char>(in),{}};}
+std::string bytes(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
 }
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"runtime replay contract line %d\n",__LINE__);return 1;}}while(0)
 int main() {
@@ -123,7 +127,6 @@ int main() {
     {
         const auto recording=root/"record/session.krec",aliases=root/"path-aliases";
         fs::create_directory(aliases);
-        auto bytes=[](const fs::path& path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
         const auto original_recording=bytes(recording);CHECK(!original_recording.empty());
         auto arguments=[&](const char* mode,const fs::path& file,const fs::path& log){
             return std::vector<std::string>{"contract","--save-dir",(aliases/"save").u8string(),mode,file.u8string(),
@@ -228,6 +231,37 @@ int main() {
         CHECK(!kinoko_replay_finish(false));
         CHECK(status().find("Replay snapshot must differ") != std::string::npos);
         CHECK(fs::file_size(recording) == 80 && !fs::exists(run / "recording.krec"));
+    }
+    // Neither a details log nor a replaced live prefix may overwrite a valid snapshot.
+    for (bool log_conflict : {true, false}) {
+        const auto run = root / (log_conflict ? "snapshot-log" : "snapshot-changed");
+        fs::create_directory(run);
+        const auto recording = run / "live.krec";
+        const auto saved = run / "recording.krec";
+        const auto previous = bytes(root / "record/session.krec");
+        std::ofstream(saved, std::ios::binary) << previous;
+        CHECK(parse({"contract", "--save-dir", run.u8string(), "--record", recording.u8string(),
+                     "--replay-status", (run / "status.txt").u8string(), "--replay-identity", std::string(64, 'a'),
+                     "--tas-dir", run.u8string(), "--tas-output", recording.u8string()}));
+        CHECK(reset());
+        if (log_conflict) {
+            CHECK(SDL_SetEnvironmentVariable(env, "KINOKO_REPLAY_DETAILS", saved.u8string().c_str(), true));
+            CHECK(!kinoko_replay_start());
+            SDL_UnsetEnvironmentVariable(env, "KINOKO_REPLAY_DETAILS");
+        } else {
+            CHECK(kinoko_replay_start() && kinoko_replay_begin_frame());
+            kinoko_replay_end_frame();
+            std::fstream changed(recording, std::ios::in | std::ios::out | std::ios::binary);
+            changed.seekp(16); // First identity byte, leaving the frame and file length intact.
+            changed.put('b');
+            changed.close();
+            CHECK(changed);
+            std::ofstream(run / "command.txt") << "1 snapshot 0\n";
+            CHECK(!kinoko_replay_begin_frame());
+        }
+        CHECK(!kinoko_replay_finish(false));
+        CHECK(status().find(log_conflict ? "Replay details must differ" : "identity differs") != std::string::npos);
+        CHECK(!previous.empty() && bytes(saved) == previous);
     }
     // TAS branch: validate two source frames, pause, take over and release jump.
     const auto tas=root/"tas";fs::create_directory(tas);
