@@ -160,10 +160,23 @@ void api_contract() {
     register_entry("setUpdate",kinoko_script_global_update_entry,reinterpret_cast<const void*>(kinoko_script_set_global_update));
     receiver = sq_newthread(vm, 64);
     require(receiver && receiver != vm, "distinct outer VM receiver");
-    evaluate(vm,"local f=function() {}; local e={}; local a=create(f,1.25,-2.5,3.0,e); if(typeof a!=\"table\") throw \"actor result\"; setUpdate(f,e);");
-    require(created==3,"actual VM native adapter");
+    Pair returned(vm);
+    evaluate(vm, R"sq(
+        local init = function() {};
+        local environment = {};
+        setUpdate(init, environment);
+        return create(init, 1.25, -2.5, 3.0, environment);
+    )sq", &returned);
+    const auto pushed = returned.get();
+    require(created == 3 && pushed._type == OT_TABLE &&
+            kinoko::script::data_bits(pushed) == kinoko::script::data_bits(env),
+        "adapter returns the created actor's table through the VM");
+    require(callback.closure.type == OT_CLOSURE && callback.environment.type == OT_TABLE,
+        "two-argument update registration");
     evaluate(vm,"setUpdate(null, {});");
     require(callback.closure.type==OT_NULL && callback.environment.type==OT_TABLE,"non closure restores default environment");
+    evaluate(vm, "setUpdate(function() {});");
+    require(callback.closure.type == OT_CLOSURE, "single-argument update registration");
     receiver = nullptr;
     sq_pop(vm, 1);
     kinoko_sqplus_object_destroy(&callback.closure);

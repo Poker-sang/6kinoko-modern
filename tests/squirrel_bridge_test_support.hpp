@@ -1,5 +1,5 @@
-#include "kinoko/squirrel_native_types.h"
 #pragma once
+#include "kinoko/squirrel_native_types.h"
 #include "kinoko/squirrel_source_runtime.h"
 #include "kinoko/squirrel_host_object.hpp"
 #include "sqpcheader.h"
@@ -73,8 +73,10 @@ inline void last_error(HSQUIRRELVM vm) {
 }
 inline void evaluate(HSQUIRRELVM vm, const char* source, Pair* result = nullptr) {
     Top restore(vm);
-    require(SQ_SUCCEEDED(sq_compilebuffer(vm, source, static_cast<SQInteger>(std::strlen(source)),
-        "bridge-contract", SQFalse)), "compile source contract");
+    const auto compiled = sq_compilebuffer(vm, source, static_cast<SQInteger>(std::strlen(source)),
+        "bridge-contract", SQFalse);
+    if (SQ_FAILED(compiled)) last_error(vm);
+    require(SQ_SUCCEEDED(compiled), "compile source contract");
     sq_pushroottable(vm);
     const auto saved_receiver = receiver;
     const auto status = kinoko_sq_call(vm, 1, SQTrue, SQFalse);
