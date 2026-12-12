@@ -10,12 +10,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
 
 extern "C" {
 SQVM* kinoko_primary_vm = nullptr;
+// Host ports linked by script_callbacks.cpp; this fixture does not start the game.
+int32_t kinoko_actor_user_key_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
+int32_t kinoko_actor_step_key_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
+int32_t kinoko_actor_class_storage[sizeof(KinokoOwnedObjectWords) / sizeof(int32_t)]{};
+void* kinoko_sqplus_root_object() { std::abort(); }
+void kinoko_host_free_allocation(int32_t* allocation) { std::free(allocation); }
 const void* kinoko_squirrel_object_vtable() { static const int identity = 0; return &identity; }
 char kinoko_sqrat_trace_enabled = 0;
 const void* kinoko_sqrat_object_vtable() { static const int identity = 0; return &identity; }
