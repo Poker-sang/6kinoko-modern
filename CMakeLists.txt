@@ -473,6 +473,10 @@ add_executable(kinoko_bitmap_contract tests/bitmap_contract.cpp src/reconstructe
 target_include_directories(kinoko_bitmap_contract PRIVATE include)
 add_test(NAME bitmap_contract COMMAND kinoko_bitmap_contract)
 
+add_executable(kinoko_actor_pool_contract tests/actor_pool_contract.cpp src/reconstructed/actor_pool.cpp)
+target_include_directories(kinoko_actor_pool_contract PRIVATE include)
+add_test(NAME actor_pool_contract COMMAND kinoko_actor_pool_contract)
+
 add_executable(kinoko_string_atlas_contract tests/string_atlas_contract.cpp src/reconstructed/string_render.cpp)
 target_link_libraries(kinoko_string_atlas_contract PRIVATE kinoko_legacy_string)
 add_test(NAME string_atlas_contract COMMAND kinoko_string_atlas_contract)
@@ -495,7 +499,7 @@ function(kinoko_add_compatibility_contracts)
     endforeach()
 endfunction()
 kinoko_add_compatibility_contracts(
-    map_layer_binding act_layer_span act_script_text bitmap savedata_file bytecode_wire
+    map_layer_binding act_layer_span act_script_text actor_pool bitmap savedata_file bytecode_wire
     file_archive script_random runtime_services directory_search input_actions input_script
     replay replay_runtime mod_resources mod_scripts
 )

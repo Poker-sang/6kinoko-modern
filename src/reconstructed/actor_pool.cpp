@@ -3,59 +3,61 @@
 #include "kinoko/memory_access.hpp"
 #include "kinoko/method_entry.hpp"
 #include "kinoko/actor_records.hpp"
-#include "kinoko/runtime_sync.hpp"
-#include <list>
+#include <array>
+#include <cstdlib>
+#include <mutex>
+#include <new>
 #include <vector>
-#include <memory>
-#include <stdexcept>
-
 
 namespace {
-
+constexpr uint32_t slot_mask = 0xffffu;
+constexpr uint32_t no_slot = UINT32_MAX;
+struct Slot {
+    KinokoActor* actor;
+    uint32_t generation;
+    uint32_t next_free = no_slot;
+};
 struct Pool {
     std::recursive_mutex lock;
-    std::vector<KinokoActor *> actors;
-    std::vector<uint32_t> generations;
-    std::list<uint32_t> free_slots;
+    std::vector<Slot> slots;
+    uint32_t first_free = no_slot;
     uint32_t generation = 0;
+
+    bool contains(uint32_t handle) const noexcept {
+        const auto index = handle & slot_mask;
+        const auto expected = handle >> 16;
+        return expected && index < slots.size() && slots[index].generation == expected;
+    }
 };
 struct PoolHost {
-    const void *methods;
-    Pool *state;
-    std::array<unsigned char,44> unknown8;
+    const void* methods;
+    Pool* state;
+    std::array<unsigned char, 44> unknown8;
     uint32_t unknown76;
 };
-static_assert(offsetof(PoolHost,state)==sizeof(void*));
-#if INTPTR_MAX == INT32_MAX
-static_assert(offsetof(PoolHost,state)==4);
-#endif
-using PoolView=kinoko::native::RecordView<PoolHost>;
+static_assert(offsetof(PoolHost, state) == sizeof(void*));
+using PoolView = kinoko::native::RecordView<PoolHost>;
 PoolView host(KinokoActorPool* manager) { return PoolView(manager); }
 Pool& pool(KinokoActorPool* manager) { return *host(manager).get(&PoolHost::state); }
-struct Lock {
-    kinoko::runtime::Lock guard;
-    explicit Lock(KinokoActorPool* manager) : guard(&pool(manager).lock) {}
-};
 void destroy_actor(KinokoActor *actor, unsigned char flags) {
-    auto method=kinoko::method::entry<kinoko::method::Entry<KinokoActor*,unsigned char>>(actor,0);
-    method(actor,nullptr,flags);
+    auto method = kinoko::method::entry<decltype(&kinoko_actor_delete_method)>(actor, 0);
+    method(actor, nullptr, flags);
 }
 }
 
 extern "C" KinokoActorPool* kinoko_actor_pool_create() {
-    kinoko::memory::Allocation<PoolHost> storage(static_cast<PoolHost*>(std::calloc(1,sizeof(PoolHost))));
-    if(!storage) return nullptr;
-    auto* result=kinoko_actor_pool_construct(reinterpret_cast<KinokoActorPool*>(storage.get()));
-    if(result) storage.release();
-    return result;
+    kinoko::memory::Allocation<KinokoActorPool> storage(
+        static_cast<KinokoActorPool*>(std::calloc(1, sizeof(PoolHost))));
+    if (!kinoko_actor_pool_construct(storage.get())) return nullptr;
+    return storage.release();
 }
 
 extern "C" KinokoActorPool *kinoko_actor_pool_construct(KinokoActorPool *receiver) {
     if (!receiver) return nullptr;
-    auto* manager = receiver;
-    auto state = std::make_unique<Pool>();
-    host(manager).set(&PoolHost::methods,static_cast<const void *>(kinoko_actor_pool_methods()));
-    host(manager).set(&PoolHost::state,state.release());
+    auto* state = new (std::nothrow) Pool;
+    if (!state) return nullptr;
+    host(receiver).set(&PoolHost::methods, kinoko_actor_pool_methods());
+    host(receiver).set(&PoolHost::state, state);
     return receiver;
 }
 
@@ -63,75 +65,72 @@ extern "C" KinokoActorPool *kinoko_actor_pool_construct(KinokoActorPool *receive
 // reuse the most recently retired slot, updating its generation before reset.
 extern "C" KinokoActor *kinoko_actor_pool_acquire(KinokoActorPool *receiver, uint32_t *output) {
     if (!receiver || !output) return nullptr;
-    auto* manager = receiver;
-    Lock lock(manager);
-    auto& state = pool(manager);
-    const bool fresh = state.free_slots.empty();
-    const auto slot = fresh ? static_cast<uint32_t>(state.actors.size()) : state.free_slots.back();
+    auto& state = pool(receiver);
+    std::lock_guard lock(state.lock);
+    const bool fresh = state.first_free == no_slot;
+    if (fresh && state.slots.size() > slot_mask) return nullptr;
+    const auto index = fresh ? static_cast<uint32_t>(state.slots.size()) : state.first_free;
     if (++state.generation > 0xffffu) state.generation = 1;
-    *output=(slot&0xffffu)|(state.generation<<16);
-    if (fresh) {
-        kinoko::memory::Allocation<void> storage(std::malloc(sizeof(kinoko::actor::ActorRecord)));
-        if (!storage) throw std::bad_alloc();
-        auto *actor = kinoko_actor_construct(static_cast<KinokoActor *>(storage.get()));
-        state.actors.push_back(actor);
-        storage.release(); // ownership passes to the pool, including if the next push throws
-        state.generations.push_back(state.generation);
-    } else {
-        state.free_slots.pop_back();
-        state.generations.at(slot) = state.generation;
-        const auto actor = state.actors.at(slot);
-        if (actor) kinoko_actor_construct(actor);
+    *output = index | (state.generation << 16);
+    if (!fresh) {
+        auto& slot = state.slots[index];
+        state.first_free = slot.next_free;
+        slot.generation = state.generation;
+        return kinoko_actor_construct(slot.actor);
     }
-    return state.actors.at(slot);
+
+    kinoko::memory::Allocation<KinokoActor> storage(
+        static_cast<KinokoActor*>(std::malloc(sizeof(kinoko::actor::ActorRecord))));
+    if (!storage) return nullptr;
+    auto* actor = kinoko_actor_construct(storage.get());
+    if (!actor) return nullptr;
+    try {
+        state.slots.push_back({actor, state.generation});
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+    return storage.release();
 }
 
-
-// Virtual receivers and results retain their native pointer types.
 extern "C" KinokoActor* __fastcall kinoko_method_lookup_actor(KinokoActorPool* manager, void*, uint32_t handle) {
-    auto* receiver = manager;
-    Lock lock(receiver);
-    auto& state = pool(receiver);
-    const uint32_t slot = handle & 0xffffu;
-    if (slot >= state.generations.size() || state.generations[slot] != (handle >> 16)) return 0;
-    return state.actors.at(slot);
+    if (!manager) return nullptr;
+    auto& state = pool(manager);
+    std::lock_guard lock(state.lock);
+    return state.contains(handle) ? state.slots[handle & slot_mask].actor : nullptr;
 }
 
 extern "C" int32_t kinoko_actor_pool_retire(KinokoActorPool *receiver, uint32_t handle) {
     if (!receiver) return 0;
-    auto* manager = receiver;
-    Lock lock(manager);
-    auto& state = pool(manager);
-    const uint32_t slot = handle & 0xffffu;
-    // The original assumes an in-range handle here. Reject invalid external
-    // indices instead of reading beyond native vector storage.
-    if (slot >= state.generations.size() || state.generations[slot] != (handle >> 16)) return 0;
-    state.generations[slot] = 0;
-    destroy_actor(state.actors.at(slot), 0);
-    if (state.free_slots.size() == 0x3ffffffeu) throw std::length_error("list<T> too long");
-    state.free_slots.push_back(slot);
-    return 1; // native callers ignore the original unspecified unlock result
+    auto& state = pool(receiver);
+    std::lock_guard lock(state.lock);
+    if (!state.contains(handle)) return 0;
+    const auto index = handle & slot_mask;
+    state.slots[index].generation = 0;
+    destroy_actor(state.slots[index].actor, 0);
+    // Release hooks may grow the vector. Reacquire by index and publish only
+    // after destruction, without allocating a separate free-list node.
+    state.slots[index].next_free = state.first_free;
+    state.first_free = index;
+    return 1;
 }
-
 
 extern "C" int32_t __fastcall kinoko_method_actor_pool_count(KinokoActorPool* manager, void*) {
-    return static_cast<int32_t>(pool(manager).actors.size());
+    auto& state = pool(manager);
+    std::lock_guard lock(state.lock);
+    return static_cast<int32_t>(state.slots.size());
 }
 extern "C" KinokoActorPool* __fastcall kinoko_method_actor_pool_base_delete(KinokoActorPool* manager, void*, unsigned char flags) {
-    auto* receiver = manager;
-    host(receiver).set(&PoolHost::methods,static_cast<const void *>(kinoko_actor_pool_base_methods()));
-    if (flags & 1) std::free(receiver);
+    host(manager).set(&PoolHost::methods, kinoko_actor_pool_base_methods());
+    if (flags & 1) std::free(manager);
     return manager;
 }
 extern "C" KinokoActorPool* __fastcall kinoko_method_actor_pool_delete(KinokoActorPool* manager, void*, unsigned char flags) {
-    auto* receiver = manager;
-    auto* state = host(receiver).get(&PoolHost::state);
-    // 46A450 visits every allocated slot, including recycled ones, before
-    // destroying the lock, free-list, generations, and actor-pointer vector.
-    for (size_t index = 0; index < state->actors.size(); ++index)
-        if (const auto actor = state->actors[index]) destroy_actor(actor, 1);
+    auto* state = host(manager).get(&PoolHost::state);
+    // Final destruction visits every allocated slot, including recycled ones.
+    for (size_t index = 0; index < state->slots.size(); ++index)
+        destroy_actor(state->slots[index].actor, 1);
     delete state;
-    host(receiver).set(&PoolHost::state,static_cast<Pool *>(nullptr));
+    host(manager).set(&PoolHost::state, static_cast<Pool*>(nullptr));
     return kinoko_method_actor_pool_base_delete(manager, nullptr, flags);
 }
 
