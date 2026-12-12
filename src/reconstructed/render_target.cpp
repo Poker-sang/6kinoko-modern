@@ -51,7 +51,10 @@ extern "C" int32_t kinoko_set_render_target(int32_t handle) {
     // and restores the renderer's cached backbuffer for handle zero.
     auto* device=kinoko_renderer.device;
     if(!device) return kinoko::graphics::error_failure;
-    if(!handle) return device->SetRenderTarget(0,kinoko_renderer.backbuffer);
+    if (!handle) {
+        if (!kinoko_renderer.backbuffer) return kinoko::graphics::error_failure;
+        return device->SetRenderTarget(0, kinoko_renderer.backbuffer.get());
+    }
     if(handle<0 || handle>=KINOKO_TEXTURE_CAPACITY) return kinoko::graphics::error_argument;
     auto* texture=static_cast<kinoko::graphics::Texture*>(kinoko_texture_slots[handle].texture);
     if(!texture) return kinoko::graphics::error_argument;
@@ -90,9 +93,7 @@ extern "C" void kinoko_notify_device_listeners(KinokoDeviceEvent event) {
 }
 
 extern "C" int32_t kinoko_renderer_before_reset(KinokoRenderer *renderer) {
-    // 401DA0 releases acquired references, leaving slot bits intact as original.
-    renderer->backbuffer->Release();
-    return renderer->depth_stencil->Release();
+    return renderer->release_surfaces();
 }
 extern "C" int32_t kinoko_renderer_after_reset(KinokoRenderer *renderer) {
     auto *device=renderer->device;
@@ -100,8 +101,8 @@ extern "C" int32_t kinoko_renderer_after_reset(KinokoRenderer *renderer) {
     kinoko_initialize_texture_cache();
     const KinokoRenderState saved=renderer->state;
     renderer->state={};renderer->present_pending=0;
-    device->GetRenderTarget(0,&renderer->backbuffer);
-    device->GetDepthStencilSurface(&renderer->depth_stencil);
+    device->GetRenderTarget(0, renderer->backbuffer.put());
+    device->GetDepthStencilSurface(renderer->depth_stencil.put());
     const auto state=[&](kinoko::graphics::RenderState type,uint32_t value) { device->SetRenderState(type,value); };
     const uint32_t alpha=saved.alpha_flags&255u;
     const uint32_t test=(saved.alpha_flags>>8)&255u;

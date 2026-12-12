@@ -53,5 +53,18 @@ int main() {
     listeners.clear();
     listeners.notify(KINOKO_DEVICE_AFTER_RESET);
     if (calls != std::vector<int>{2} || first.id != 1) return 5;
+
+    // The device retains its own references across a failed fullscreen switch.
+    kinoko::graphics::Surface back(nullptr), depth(nullptr);
+    KinokoRenderer renderer{};
+    back.AddRef();
+    depth.AddRef();
+    *renderer.backbuffer.put() = &back;
+    *renderer.depth_stencil.put() = &depth;
+    if (renderer.release_surfaces() != 1 || back.refs != 1 || depth.refs != 1) return 6;
+    if (renderer.release_surfaces() || back.refs != 1 || depth.refs != 1) return 7;
+    back.AddRef();
+    *renderer.backbuffer.put() = &back;
+    if (renderer.release_surfaces() || back.refs != 1 || renderer.backbuffer) return 8;
     return 0;
 }

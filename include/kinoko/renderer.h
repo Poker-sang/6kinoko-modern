@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 /* GetRenderTarget/GetDepthStencilSurface acquire references released before
-   Reset/shutdown. Original leaves released slots intact until reacquisition. */
+   reset or shutdown. Only a successful reset reacquires them. */
 extern KinokoRenderer kinoko_renderer;
 KinokoRenderer *kinoko_renderer_construct(void);
 int32_t kinoko_renderer_initialize(void);

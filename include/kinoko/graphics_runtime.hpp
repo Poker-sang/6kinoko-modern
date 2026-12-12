@@ -1,7 +1,7 @@
 #pragma once
+#include "kinoko/com_owner.hpp"
+#include "kinoko/graphics_api.hpp"
 #include <cstdint>
-
-namespace kinoko::graphics { struct Device; struct Surface; struct Texture; }
 
 // Process-local runtime objects, never DAT records or original x86 byte views.
 // A texture handle is a bounded registry index, not an encoded pointer.
@@ -30,7 +30,14 @@ struct KinokoRenderer {
     KinokoRenderState state;
     std::uint8_t present_pending;
     std::uint32_t clear_color;
-    kinoko::graphics::Surface* backbuffer; // Each owns one acquired reference.
-    kinoko::graphics::Surface* depth_stencil;
+    kinoko::ComOwner<kinoko::graphics::Surface> backbuffer;
+    kinoko::ComOwner<kinoko::graphics::Surface> depth_stencil;
     KinokoDeviceListener listener; // Registration borrows this explicit member.
+
+    // A failed device reset skips reacquisition. Shutdown may then release again.
+    std::int32_t release_surfaces() noexcept {
+        auto* depth = depth_stencil.detach();
+        backbuffer.reset();
+        return depth ? static_cast<std::int32_t>(depth->Release()) : 0;
+    }
 };
