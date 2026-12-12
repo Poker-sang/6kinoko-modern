@@ -926,7 +926,7 @@ add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 
 kinoko_add_compatibility_contracts(
     script_callback_status string_atlas input_device act_key_clone act_association map_chip_cache collision_support
-    pat_animation audio_runtime act_callback_ownership squirrel_source_vm game_script
+    pat_animation audio_runtime act_callback_ownership squirrel_source_vm game_script sqrat_object
 )
 # This Windows-only fixture runs in PowerShell, without a corresponding binary.
 set_tests_properties(replay_session_contract PROPERTIES LABELS compatibility)

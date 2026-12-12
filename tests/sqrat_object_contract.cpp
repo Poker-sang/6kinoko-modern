@@ -1,11 +1,13 @@
 #include "kinoko/sqrat_object_bridge.h"
+#include "kinoko/act_layer_storage.hpp"
+#include "kinoko/squirrel_pair.hpp"
 #include "squirrel_bridge_test_support.hpp"
 #include <cstdlib>
 
 extern "C" {
 char kinoko_sqrat_trace_enabled = 0;
-const void* kinoko_sqrat_object_vtable(void) { return reinterpret_cast<const void*>(0x12121212); }
-const void* kinoko_sqrat_root_vtable(void) { return reinterpret_cast<const void*>(0x34343434); }
+const void* kinoko_sqrat_object_vtable(void) { static const int identity = 1; return &identity; }
+const void* kinoko_sqrat_root_vtable(void) { static const int identity = 2; return &identity; }
 void kinoko_trace_i32(const char*, int32_t) {}
 void kinoko_trace_squirrel_name(const char*, int32_t) {}
 }
@@ -27,147 +29,165 @@ SQInteger captured(HSQUIRRELVM vm) {
 SQInteger plain(HSQUIRRELVM vm) { require(sq_gettop(vm) == 1, "zero capture count"); sq_pushinteger(vm, 99); return 1; }
 SQInteger handler(HSQUIRRELVM vm) { require(receiver == vm, "error handler VM receiver"); ++error_handler_calls; return 0; }
 
+using Wrapper = kinoko::act::LayerObjectRecord;
+Wrapper borrowed(const Pair& value) {
+    return {kinoko_sqrat_root_vtable(), value.vm, value.words, 0, {}};
+}
+
 void virtual_entries(HSQUIRRELVM vm) {
     Top restore(vm);
     Pair value(vm);
     sq_newuserdata(vm, 8); sq_setreleasehook(vm, -1, release); value.capture();
-    auto object = wrapper(vm, value);
-    std::array<unsigned char, 12> output{};
-    // Invoke exactly as the original vtable caller: ECX=this, hidden output
-    // pointer on the stack, and callee cleanup. Neither getter acquires a ref.
-    using CopySlot = int32_t (__thiscall*)(void*, int32_t);
-    using ReferenceSlot = int32_t (__thiscall*)(void*);
-    using DeleteSlot = int32_t (__thiscall*)(void*, int32_t);
+    auto object = borrowed(value);
+    std::array<unsigned char, sizeof(HSQOBJECT) + 2> output{};
+#if INTPTR_MAX == INT32_MAX
+    // Exercise the original ECX receiver and callee cleanup on Win32.
+    using CopySlot = void* (__thiscall*)(void*, void*);
+    using ReferenceSlot = void* (__thiscall*)(void*);
+    using DeleteSlot = void* (__thiscall*)(void*, int32_t);
     const auto copy = reinterpret_cast<CopySlot>(&kinoko_sqrat_copy_object);
     const auto reference = reinterpret_cast<ReferenceSlot>(&kinoko_sqrat_object_reference);
     const auto destroy = reinterpret_cast<DeleteSlot>(&kinoko_sqrat_delete_object);
-    require(copy(object.data(), address(output.data() + 1)) == address(output.data() + 1), "const virtual returns hidden output address");
-    require(load<HSQOBJECT>(output.data() + 1)._unVal.pUserData == value.get()._unVal.pUserData, "const virtual copies borrowed object");
-    require(reference(object.data()) == address(object.data() + 2), "reference virtual addresses host pair");
+#else
+    const auto copy = [](void* self, void* out) { return kinoko_sqrat_copy_object(self, nullptr, out); };
+    const auto reference = [](void* self) { return kinoko_sqrat_object_reference(self, nullptr); };
+    const auto destroy = [](void* self, int32_t flags) { return kinoko_sqrat_delete_object(self, nullptr, flags); };
+#endif
+    auto* out = output.data() + 1;
+    require(copy(&object, out) == out, "const virtual returns hidden output address");
+    require(load<HSQOBJECT>(out)._unVal.pUserData == value.get()._unVal.pUserData, "const virtual copies borrowed object");
+    require(reference(&object) == object.value.data(), "reference virtual addresses host pair");
     const auto before = released;
-    const auto borrowed = object;
-    require(destroy(object.data(), 0) == address(object.data()), "borrowed destructor returns receiver");
-    require(released == before && object[2] == borrowed[2] && object[3] == borrowed[3] && object[4] == 0, "borrowed destructor does not release or overwrite pair");
-    require(object[0] == (int32_t)(intptr_t)kinoko_sqrat_object_vtable(), "destructor restores base vtable");
-    // Transfer the sole external owner to a real heap record; the deleting
-    // slot must release it once and use the recovered allocation family.
-    auto* heap = static_cast<int32_t*>(std::malloc(sizeof(object)));
+    require(destroy(&object, 0) == &object, "borrowed destructor returns receiver");
+    require(released == before && object.value == value.words && !object.owns_reference,
+            "borrowed destructor does not release or overwrite pair");
+    require(object.methods == kinoko_sqrat_object_vtable(), "destructor restores base vtable");
+
+    // Transfer the sole external owner to a heap record freed by the deleting slot.
+    auto* heap = static_cast<Wrapper*>(std::malloc(sizeof(Wrapper)));
     require(heap != nullptr, "heap wrapper allocation");
-    std::memcpy(heap, object.data(), sizeof(object)); heap[4] = 1;
-    sq_resetobject(reinterpret_cast<HSQOBJECT*>(value.data()));
-    const auto heap_address = address(heap);
-    require(destroy(heap, 1) == heap_address && released == before + 1, "owning deleting destructor releases exactly once");
+    object.owns_reference = 1;
+    std::memcpy(heap, &object, sizeof(object));
+    kinoko::script::pair::reset(value.data());
+    require(destroy(heap, 1) == heap && released == before + 1, "owning deleting destructor releases exactly once");
 }
 
 void ownership(HSQUIRRELVM vm) {
     Top restore(vm);
     const auto base = sq_gettop(vm);
-    for (int misalignment = 0; misalignment < 4; ++misalignment) {
-        std::array<unsigned char, 32> bytes; bytes.fill(0xa7);
-        auto* object = bytes.data() + 4 + misalignment;
-        require((int32_t)(intptr_t)(kinoko_sqrat_root_construct((void *)(object), (struct SQVM *)(vm))) == address(object), "construct returns object");
-        require(load<int32_t>(object) == (int32_t)(intptr_t)kinoko_sqrat_root_vtable(), "root vtable identity");
-        require(load<int32_t>(object + 4) == address(vm), "stored owning VM");
-        require(load<HSQOBJECT>(object + 8)._type == OT_TABLE && object[16] == 1, "root pair and ownership");
+    constexpr auto guard = alignof(Wrapper);
+    constexpr auto end = offsetof(Wrapper, owns_reference) + 1;
+    for (size_t offset = guard; offset < 2 * guard; ++offset) {
+        std::array<unsigned char, sizeof(Wrapper) + 3 * guard> bytes;
+        bytes.fill(0xa7);
+        auto* object = bytes.data() + offset;
+        const kinoko::act::LayerObjectView view(object);
+        require(kinoko_sqrat_root_construct(object, vm) == object, "construct returns object");
+        require(view.get(&Wrapper::methods) == kinoko_sqrat_root_vtable(), "root vtable identity");
+        require(view.get(&Wrapper::vm) == vm, "stored owning VM");
+        require(view.get(&Wrapper::value)[0] == OT_TABLE && view.get(&Wrapper::owns_reference) == 1, "root pair and ownership");
         top(vm, base, "root construction balances stack");
-        kinoko_sqrat_object_release((void *)(object));
-        kinoko_sqrat_object_release((void *)(object));
-        require(load<int32_t>(object) == (int32_t)(intptr_t)kinoko_sqrat_object_vtable(), "base vtable after release");
-        require(load<int32_t>(object + 4) == address(vm), "release preserves VM field");
-        require(load<HSQOBJECT>(object + 8)._type == OT_NULL && load<int32_t>(object + 12) == 0 && object[16] == 0, "idempotent null release");
-        for (int i = 0; i < 32; ++i) if (i < 4 + misalignment || i >= 21 + misalignment)
-            require(bytes[i] == 0xa7, "unaligned wrapper padding/canaries untouched");
+        kinoko_sqrat_object_release(object);
+        kinoko_sqrat_object_release(object);
+        require(view.get(&Wrapper::methods) == kinoko_sqrat_object_vtable(), "base vtable after release");
+        require(view.get(&Wrapper::vm) == vm, "release preserves VM field");
+        const auto value = load<HSQOBJECT>(view.bytes(&Wrapper::value));
+        require(value._type == OT_NULL && !kinoko::script::data_bits(value) && !view.get(&Wrapper::owns_reference),
+                "idempotent null release");
+        for (size_t i = 0; i < bytes.size(); ++i)
+            if (i < offset || i >= offset + end)
+                require(bytes[i] == 0xa7, "unaligned wrapper padding/canaries untouched");
     }
     Pair table(vm), fetched(vm), userdata(vm);
-    require(kinoko_sqrat_new_table((struct SQVM *)(vm), table.data()) == 1, "externally owned table");
-    auto object = wrapper(vm, table);
+    require(kinoko_sqrat_new_table(vm, table.data()) == 1, "externally owned table");
+    auto object = borrowed(table);
     sq_newuserdata(vm, 8); sq_setreleasehook(vm, -1, release); userdata.capture();
     const auto before = released;
-    require(kinoko_sqrat_set_pair((struct SQVM *)(vm), table.data(), "value", userdata.data()), "newslot userdata");
-    kinoko_sqrat_release_pair((struct SQVM *)(vm), userdata.data());
-    require(kinoko_sqrat_get((void *)(object.data()), "value", (void *)(intptr_t)(fetched.id())), "get externally owned pair");
-    require(kinoko_sqrat_bind_int((struct SQVM *)(vm), table.data(), "value", 0), "replace table-owned userdata");
+    require(kinoko_sqrat_set_pair(vm, table.data(), "value", userdata.data()), "newslot userdata");
+    kinoko_sqrat_release_pair(vm, userdata.data());
+    require(kinoko_sqrat_get(&object, "value", fetched.data()), "get externally owned pair");
+    require(kinoko_sqrat_bind_int(vm, table.data(), "value", 0), "replace table-owned userdata");
     require(released == before, "returned pair survives removal from table");
-    kinoko_sqrat_release_pair((struct SQVM *)(vm), fetched.data());
-    kinoko_sqrat_release_pair((struct SQVM *)(vm), fetched.data());
+    kinoko_sqrat_release_pair(vm, fetched.data());
+    kinoko_sqrat_release_pair(vm, fetched.data());
     require(released == before + 1, "external value released exactly once");
-    require(!kinoko_sqrat_get((void *)(object.data()), "missing", (void *)(intptr_t)(fetched.id())), "missing lookup");
-    require(fetched.get()._type == OT_NULL && fetched.words[1] == 0, "missing lookup resets output");
+    require(!kinoko_sqrat_get(&object, "missing", fetched.data()), "missing lookup");
+    require(fetched.get()._type == OT_NULL && !kinoko::script::data_bits(fetched.get()), "missing lookup resets output");
     top(vm, base, "ownership stack");
     // A depleted stack must not be padded out by the recovered trim helper.
-    kinoko_sqrat_trim_stack((struct SQVM *)(vm), base + 2); top(vm, base, "trim does not grow");
-    sq_pushinteger(vm, 123); kinoko_sqrat_trim_stack((struct SQVM *)(vm), base); top(vm, base, "trim pops excess");
+    kinoko_sqrat_trim_stack(vm, base + 2); top(vm, base, "trim does not grow");
+    sq_pushinteger(vm, 123); kinoko_sqrat_trim_stack(vm, base); top(vm, base, "trim pops excess");
 }
 void setters(HSQUIRRELVM vm) {
     Top restore(vm); const auto base = sq_gettop(vm);
     Pair root(vm); sq_pushroottable(vm); root.capture();
-    require(kinoko_sqrat_bind_int((struct SQVM *)(vm), root.data(), "bridge_i", -123), "set integer");
-    require(kinoko_sqrat_bind_bool((struct SQVM *)(vm), root.data(), "bridge_b", 7), "set true");
-    require(kinoko_sqrat_bind_string((struct SQVM *)(vm), root.data(), "bridge_s", nullptr), "null text becomes empty string");
-    require(kinoko_sqrat_raw_set_int((struct SQVM *)(vm), root.data(), "bridge_i", 51), "raw integer");
-    require(kinoko_sqrat_raw_set_float((struct SQVM *)(vm), root.data(), "bridge_f", -1.25f), "raw float");
-    require(kinoko_sqrat_raw_set_bool((struct SQVM *)(vm), root.data(), "bridge_b", 0), "raw false");
-    require(kinoko_sqrat_raw_set_string((struct SQVM *)(vm), root.data(), "bridge_s", "hello"), "raw string");
+    require(kinoko_sqrat_bind_int(vm, root.data(), "bridge_i", -123), "set integer");
+    require(kinoko_sqrat_bind_bool(vm, root.data(), "bridge_b", 7), "set true");
+    require(kinoko_sqrat_bind_string(vm, root.data(), "bridge_s", nullptr), "null text becomes empty string");
+    require(kinoko_sqrat_raw_set_int(vm, root.data(), "bridge_i", 51), "raw integer");
+    require(kinoko_sqrat_raw_set_float(vm, root.data(), "bridge_f", -1.25f), "raw float");
+    require(kinoko_sqrat_raw_set_bool(vm, root.data(), "bridge_b", 0), "raw false");
+    require(kinoko_sqrat_raw_set_string(vm, root.data(), "bridge_s", "hello"), "raw string");
     evaluate(vm, "if (bridge_i != 51 || bridge_f != -1.25 || bridge_b || bridge_s != \"hello\") throw \"setters\";");
     Pair instance(vm);
     evaluate(vm, "bridge_reads <- 0;\nclass BridgeClass { value = 0; function _get(k) { ::bridge_reads++; return 77; } }\nreturn BridgeClass();", &instance);
-    require(kinoko_sqrat_raw_set_int((struct SQVM *)(vm), instance.data(), "value", 7), "raw instance existing field");
-    require(!kinoko_sqrat_raw_set_int((struct SQVM *)(vm), instance.data(), "missing", 1), "raw instance unknown field fails");
+    require(kinoko_sqrat_raw_set_int(vm, instance.data(), "value", 7), "raw instance existing field");
+    require(!kinoko_sqrat_raw_set_int(vm, instance.data(), "missing", 1), "raw instance unknown field fails");
     // 2.2.2 sq_newslot on an instance returns SQ_OK without publishing a slot.
     // The old diagnostic readback triggered _get even though the setter did not.
-    require(kinoko_sqrat_bind_int((struct SQVM *)(vm), instance.data(), "pl", 42), "preserve instance newslot return");
+    require(kinoko_sqrat_bind_int(vm, instance.data(), "pl", 42), "preserve instance newslot return");
     evaluate(vm, "if (bridge_reads != 0) throw \"diagnostics invoked _get\";");
-    require(kinoko_sqrat_set_pair((struct SQVM *)(vm), root.data(), "bridge_instance", instance.data()), "publish instance");
+    require(kinoko_sqrat_set_pair(vm, root.data(), "bridge_instance", instance.data()), "publish instance");
     evaluate(vm, "if (bridge_instance.value != 7) throw \"raw field\";");
     Pair not_object(vm); sq_pushinteger(vm, 3); not_object.capture();
-    require(!kinoko_sqrat_raw_set_string((struct SQVM *)(vm), not_object.data(), "key", "text"), "wrong receiver fails");
-    require(!kinoko_sqrat_set_native_closure((struct SQVM *)(vm), root.data(), "bad", (void *)(intptr_t)(address(reinterpret_cast<void*>(captured))), not_object.data(), 2), "reject more captures than supplied");
-    require(!kinoko_sqrat_set_native_closure((struct SQVM *)(vm), root.data(), "bad", (void *)(intptr_t)(address(reinterpret_cast<void*>(captured))), nullptr, 1), "reject missing capture");
+    require(!kinoko_sqrat_raw_set_string(vm, not_object.data(), "key", "text"), "wrong receiver fails");
+    require(!kinoko_sqrat_set_native_closure(vm, root.data(), "bad", reinterpret_cast<void*>(captured), not_object.data(), 2), "reject more captures than supplied");
+    require(!kinoko_sqrat_set_native_closure(vm, root.data(), "bad", reinterpret_cast<void*>(captured), nullptr, 1), "reject missing capture");
     top(vm, base, "all setter success and failure stacks restored");
 }
 void delegates(HSQUIRRELVM vm) {
     Top restore(vm); const auto base = sq_gettop(vm);
     Pair first(vm), second(vm), null(vm), wrong(vm), result(vm), userdata(vm);
-    require(kinoko_sqrat_new_table((struct SQVM *)(vm), first.data()), "first delegate table");
-    require(kinoko_sqrat_new_table((struct SQVM *)(vm), second.data()), "second delegate table");
-    kinoko_sqrat_bind_int((struct SQVM *)(vm), second.data(), "inherited", 246);
-    require(kinoko_sqrat_set_delegate((struct SQVM *)(vm), first.data(), second.data()), "table delegate source method");
-    auto object = wrapper(vm, first);
-    require(kinoko_sqrat_get((void *)(object.data()), "inherited", (void *)(intptr_t)(result.id())), "inherited lookup");
-    require(result.get()._type == OT_INTEGER && result.words[1] == 246, "delegate value");
+    require(kinoko_sqrat_new_table(vm, first.data()), "first delegate table");
+    require(kinoko_sqrat_new_table(vm, second.data()), "second delegate table");
+    kinoko_sqrat_bind_int(vm, second.data(), "inherited", 246);
+    require(kinoko_sqrat_set_delegate(vm, first.data(), second.data()), "table delegate source method");
+    auto object = borrowed(first);
+    require(kinoko_sqrat_get(&object, "inherited", result.data()), "inherited lookup");
+    require(result.get()._type == OT_INTEGER && result.get()._unVal.nInteger == 246, "delegate value");
     sq_throwerror(vm, "unchanged-error");
-    require(!kinoko_sqrat_set_delegate((struct SQVM *)(vm), second.data(), first.data()), "reject delegate cycle");
+    require(!kinoko_sqrat_set_delegate(vm, second.data(), first.data()), "reject delegate cycle");
     sq_getlasterror(vm); require(get_string(vm) == "unchanged-error", "cycle rejection preserves last error"); sq_pop(vm, 1);
     sq_pushinteger(vm, 1); wrong.capture();
-    require(!kinoko_sqrat_set_delegate((struct SQVM *)(vm), first.data(), wrong.data()), "wrong delegate type");
-    require(!kinoko_sqrat_set_delegate((struct SQVM *)(vm), wrong.data(), second.data()), "wrong receiver type");
+    require(!kinoko_sqrat_set_delegate(vm, first.data(), wrong.data()), "wrong delegate type");
+    require(!kinoko_sqrat_set_delegate(vm, wrong.data(), second.data()), "wrong receiver type");
     sq_newuserdata(vm, 4); userdata.capture();
-    require(kinoko_sqrat_set_delegate((struct SQVM *)(vm), userdata.data(), second.data()), "userdata delegate source method");
-    require(kinoko_sqrat_set_delegate((struct SQVM *)(vm), first.data(), null.data()), "clear table delegate");
-    require(kinoko_sqrat_set_delegate((struct SQVM *)(vm), userdata.data(), null.data()), "clear userdata delegate");
+    require(kinoko_sqrat_set_delegate(vm, userdata.data(), second.data()), "userdata delegate source method");
+    require(kinoko_sqrat_set_delegate(vm, first.data(), null.data()), "clear table delegate");
+    require(kinoko_sqrat_set_delegate(vm, userdata.data(), null.data()), "clear userdata delegate");
     top(vm, base, "delegate paths balance stack");
 }
 void closures(HSQUIRRELVM vm) {
     Top restore(vm); const auto base = sq_gettop(vm);
     Pair root(vm), capture(vm); sq_pushroottable(vm); root.capture();
     sq_pushinteger(vm, 40); capture.capture();
-    require(kinoko_sqrat_set_native_closure((struct SQVM *)(vm), root.data(), "bridge_capture", (void *)(intptr_t)(address(reinterpret_cast<void*>(captured))), capture.data(), 1), "register one captured pair");
-    require(kinoko_sqrat_set_native_closure((struct SQVM *)(vm), root.data(), "bridge_plain", (void *)(intptr_t)(address(reinterpret_cast<void*>(plain))), nullptr, 0), "register no captures");
-    require(kinoko_sqrat_set_offset_closure((struct SQVM *)(vm), root.data(), "bridge_offset", 30, (void *)(intptr_t)(address(reinterpret_cast<void*>(captured)))), "register offset userdata");
-    auto object = wrapper(vm, root);
+    require(kinoko_sqrat_set_native_closure(vm, root.data(), "bridge_capture", reinterpret_cast<void*>(captured), capture.data(), 1), "register one captured pair");
+    require(kinoko_sqrat_set_native_closure(vm, root.data(), "bridge_plain", reinterpret_cast<void*>(plain), nullptr, 0), "register no captures");
+    require(kinoko_sqrat_set_offset_closure(vm, root.data(), "bridge_offset", 30, reinterpret_cast<void*>(captured)), "register offset userdata");
+    auto object = borrowed(root);
     std::array<unsigned char, 8> source{}; store<int32_t>(source.data() + 1, 70);
-    require((int32_t)(intptr_t)(kinoko_sqrat_bind_object_function((void *)(object.data()), (const char *)("bridge_registered"), (const void *)(source.data() + 1), 4, (void *)(reinterpret_cast<void*>(captured)), 0x100)) == address(vm), "registration returns VM and masks static byte");
+    require(kinoko_sqrat_bind_object_function(&object, "bridge_registered", source.data() + 1, 4, reinterpret_cast<void*>(captured), 0x100) == vm, "registration returns VM and masks static byte");
     evaluate(vm, "if (bridge_capture(2) != 42 || bridge_plain() != 99 || bridge_offset(12) != 42 || bridge_registered(3) != 73) throw \"closures\";");
     const auto before = capture_calls;
     Pair child(vm); sq_newthread(vm, 16); child.capture();
     HSQUIRRELVM thread = child.get()._unVal.pThread;
     evaluate(thread, "if (bridge_capture(2) != 42) throw \"child\";");
     require(capture_calls == before + 1, "child VM executes registered callback");
-    Pair klass(vm), klass_function(vm);
+    Pair klass(vm);
     evaluate(vm, "return class {};", &klass);
-    auto class_object = wrapper(vm, klass);
-    require((int32_t)(intptr_t)(kinoko_sqrat_bind_object_function((void *)(class_object.data()), (const char *)("static_capture"), (const void *)(source.data() + 1), 4, (void *)(reinterpret_cast<void*>(captured)), 0x101)) == address(vm), "class static flag byte");
-    require(kinoko_sqrat_set_pair((struct SQVM *)(vm), root.data(), "BridgeStatic", klass.data()), "publish static class");
+    auto class_object = borrowed(klass);
+    require(kinoko_sqrat_bind_object_function(&class_object, "static_capture", source.data() + 1, 4, reinterpret_cast<void*>(captured), 0x101) == vm, "class static flag byte");
+    require(kinoko_sqrat_set_pair(vm, root.data(), "BridgeStatic", klass.data()), "publish static class");
     evaluate(vm, "if (BridgeStatic.static_capture(2) != 72) throw \"static slot\";");
     top(vm, base, "closure registration stack");
 }
@@ -177,22 +197,22 @@ void callback(HSQUIRRELVM vm) {
     sq_pushroottable(vm); environment.capture();
     require(SQ_SUCCEEDED(sq_compilebuffer(vm, "bridge_callback <- 123;", static_cast<SQInteger>(std::strlen("bridge_callback <- 123;")), "callback", SQFalse)), "compile callback");
     closure.capture();
-    std::array<int32_t, 5> words{address(vm), environment.words[0], environment.words[1], closure.words[0], closure.words[1]};
-    require(kinoko_sqrat_invoke_callback((const void *)(words.data())) == SQ_OK, "call helper returns stable success");
+    kinoko::act::ActCallbackRecord record{vm, environment.words, closure.words};
+    require(kinoko_sqrat_invoke_callback(&record) == SQ_OK, "call helper returns stable success");
     top(vm, base, "successful callback stack");
     evaluate(vm, "if (bridge_callback != 123) throw \"callback env\";");
     const char* script = "throw \"callback-failure\";";
     require(SQ_SUCCEEDED(sq_compilebuffer(vm, script, static_cast<SQInteger>(std::strlen(script)), "failure", SQFalse)), "compile failing callback"); failing.capture();
-    words[3] = failing.words[0]; words[4] = failing.words[1];
+    record.closure = failing.words;
     sq_newclosure(vm, handler, 0); sq_seterrorhandler(vm);
     const int errors = error_handler_calls;
     kinoko_sqrat_trace_enabled = 0;
-    require(kinoko_sqrat_invoke_callback((const void *)(words.data())) == SQ_OK, "Sqrat intentionally ignores script failure");
+    require(kinoko_sqrat_invoke_callback(&record) == SQ_OK, "Sqrat intentionally ignores script failure");
     require(error_handler_calls == errors, "zero error handler flag");
     sq_getlasterror(vm); require(get_string(vm) == "callback-failure", "failed callback preserves source error"); sq_pop(vm, 1);
-    kinoko_sqrat_trace_enabled = 1; kinoko_sqrat_invoke_callback((const void *)(words.data())); kinoko_sqrat_trace_enabled = 0;
+    kinoko_sqrat_trace_enabled = 1; kinoko_sqrat_invoke_callback(&record); kinoko_sqrat_trace_enabled = 0;
     require(error_handler_calls == errors + 1, "original handler flag honored");
-    require(kinoko_sqrat_invoke_callback((const void *)(intptr_t)(0)) == -1, "null callback guard");
+    require(kinoko_sqrat_invoke_callback(nullptr) == -1, "null callback guard");
     top(vm, base, "failure callback stack");
     sq_pushnull(vm); sq_seterrorhandler(vm);
 }
