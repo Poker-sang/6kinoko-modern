@@ -8,57 +8,76 @@
 namespace kinoko::runtime {
 namespace {
 Options settings;
-bool same_file(const std::filesystem::path& first,const std::filesystem::path& second) {
-    if(first.empty() || second.empty())return false;
-    if(first==second)return true;
+bool same_file(const std::filesystem::path& first, const std::filesystem::path& second) {
+    if (first.empty() || second.empty()) return false;
+    if (first == second) return true;
     std::error_code error;
-    if(std::filesystem::equivalent(first,second,error))return true;
+    if (std::filesystem::equivalent(first, second, error)) return true;
     // Resolve existing parent links even when an output file does not exist yet.
-    return std::filesystem::weakly_canonical(first)==std::filesystem::weakly_canonical(second);
+    return std::filesystem::weakly_canonical(first) == std::filesystem::weakly_canonical(second);
+}
+
+void validate_session(const Options& parsed) {
+    const bool recording = !parsed.recording.empty();
+    const bool playing = !parsed.playback.empty();
+    if (recording && playing) throw std::runtime_error("Choose --record or --replay");
+    if (recording || playing) {
+        if (parsed.save_dir.empty() || parsed.status.empty() || parsed.identity.size() != 64 ||
+            parsed.identity.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            throw std::runtime_error("Replay requires --save-dir, --replay-status and a 64-digit --replay-identity; use the session launcher");
+        if (same_file(parsed.status, recording ? parsed.recording : parsed.playback))
+            throw std::runtime_error("--replay-status must differ from the recording/replay file");
+    }
+    if (parsed.tas_window && parsed.tas_dir.empty())
+        throw std::runtime_error("--tas-window requires --tas-dir");
+    if (parsed.tas_dir.empty()) return;
+    if ((!recording && !playing) || parsed.tas_output.empty())
+        throw std::runtime_error("TAS requires isolated save and replay paths");
+    if (!std::filesystem::is_directory(parsed.tas_dir))
+        throw std::runtime_error("TAS directory does not exist");
+    // A recording writes only to --record; --tas-output is for playback branches.
+    if (playing && (same_file(parsed.tas_output, parsed.playback) || same_file(parsed.tas_output, parsed.status)))
+        throw std::runtime_error("--tas-output must differ from the replay input and status files");
 }
 }
+
 const Options& options() { return settings; }
-bool parse_options(int argc,char** argv,std::string& error) {
-    settings={};
+
+bool parse_options(int argc, char** argv, std::string& error) {
+    settings = {};
+    error.clear();
     try {
         Options parsed;
-        for(int i=1;i<argc;++i) {
-            const std::string key=argv[i];
-            if(key=="--tas-window"){parsed.tas_window=true;continue;}
-            if(key!="--save-dir" && key!="--record" && key!="--replay" && key!="--replay-status" && key!="--replay-identity" && key!="--tas-dir" && key!="--tas-output")
-                throw std::runtime_error("Unknown argument: "+key);
-            if(++i==argc || !*argv[i])throw std::runtime_error("Missing value for "+key);
-            if(key=="--replay-identity")parsed.identity=argv[i];
-            else {
-                const auto path=std::filesystem::absolute(std::filesystem::u8path(argv[i])).lexically_normal();
-                if(key=="--tas-dir")parsed.tas_dir=path;
-                if(key=="--tas-output")parsed.tas_output=path;
-                if(key=="--save-dir")parsed.save_dir=path;
-                if(key=="--record")parsed.recording=path;
-                if(key=="--replay")parsed.playback=path;
-                if(key=="--replay-status")parsed.status=path;
+        for (int i = 1; i < argc; ++i) {
+            const std::string key = argv[i];
+            if (key == "--tas-window") {
+                parsed.tas_window = true;
+                continue;
             }
+
+            std::filesystem::path* path = nullptr;
+            if (key == "--save-dir") path = &parsed.save_dir;
+            else if (key == "--record") path = &parsed.recording;
+            else if (key == "--replay") path = &parsed.playback;
+            else if (key == "--replay-status") path = &parsed.status;
+            else if (key == "--tas-dir") path = &parsed.tas_dir;
+            else if (key == "--tas-output") path = &parsed.tas_output;
+            else if (key != "--replay-identity") throw std::runtime_error("Unknown argument: " + key);
+
+            if (++i == argc || !*argv[i]) throw std::runtime_error("Missing value for " + key);
+            if (path) *path = std::filesystem::absolute(std::filesystem::u8path(argv[i])).lexically_normal();
+            else parsed.identity = argv[i];
         }
-        if(!parsed.recording.empty() && !parsed.playback.empty())throw std::runtime_error("Choose --record or --replay");
-        if(!parsed.recording.empty() || !parsed.playback.empty()) {
-            if(parsed.save_dir.empty() || parsed.status.empty() || parsed.identity.size()!=64 || parsed.identity.find_first_not_of("0123456789abcdefABCDEF")!=std::string::npos)
-                throw std::runtime_error("Replay requires --save-dir, --replay-status and a 64-digit --replay-identity; use the session launcher");
-            // The status stream is truncated before the replay is opened.
-            if(same_file(parsed.status,parsed.recording) || same_file(parsed.status,parsed.playback))
-                throw std::runtime_error("--replay-status must differ from the recording/replay file");
-        }
-        if(parsed.tas_window && parsed.tas_dir.empty())throw std::runtime_error("--tas-window requires --tas-dir");
-        if(!parsed.tas_dir.empty()) {
-            if(parsed.save_dir.empty() || (parsed.recording.empty() && parsed.playback.empty()) || parsed.tas_output.empty())throw std::runtime_error("TAS requires isolated save and replay paths");
-            if(!std::filesystem::is_directory(parsed.tas_dir))throw std::runtime_error("TAS directory does not exist");
-            // --record writes its recording path; tas_output is only used for playback branches.
-            if(!parsed.playback.empty() && (same_file(parsed.tas_output,parsed.playback) || same_file(parsed.tas_output,parsed.status)))
-                throw std::runtime_error("--tas-output must differ from the replay input and status files");
-        }
-        if(!parsed.save_dir.empty())std::filesystem::create_directories(parsed.save_dir);
-        settings=std::move(parsed);return true;
-    }catch(const std::exception& e){error=e.what();return false;}
+        validate_session(parsed);
+        if (!parsed.save_dir.empty()) std::filesystem::create_directories(parsed.save_dir);
+        settings = std::move(parsed);
+        return true;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
 }
+
 std::string save_path(const char* name) {
     if(!name)return {};
     if(settings.save_dir.empty())return name;

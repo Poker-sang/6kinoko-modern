@@ -117,52 +117,94 @@ uint64_t checkpoint() {
     return h.value;
 }
 }
+namespace {
+namespace fs = std::filesystem;
+
+void open_details(const fs::path& replay, const fs::path& log, const fs::path& branch) {
+    const char* path = SDL_getenv("KINOKO_REPLAY_DETAILS");
+    if (!path) return;
+
+    // All active streams now exist. Check file identity (including hard links)
+    // before opening the optional log in truncating mode.
+    const auto file = fs::u8path(path);
+    if (fs::exists(file) && (fs::equivalent(file, replay) || fs::equivalent(file, log) ||
+                             (!branch.empty() && fs::equivalent(file, branch))))
+        throw std::runtime_error("Replay details must differ from the recording, status and branch files");
+
+    const char* first = SDL_getenv("KINOKO_REPLAY_DETAILS_FROM");
+    details_from = first ? std::stoull(first) : 0;
+    details.open(file);
+    if (!details) throw std::runtime_error("Cannot create replay details log");
+}
+
+void start_writer(const fs::path& path, const std::string& identity, const char* conflict) {
+    if (fs::exists(path)) throw std::runtime_error(conflict);
+    output.open(path, std::ios::binary);
+    writer = std::make_unique<kinoko::replay::Writer>(output, identity);
+}
+}
+
 bool kinoko_replay_start() {
-    const auto& settings=kinoko::runtime::options();
-    const bool explicit_paths=!settings.recording.empty() || !settings.playback.empty();
-    const char* value=SDL_getenv("KINOKO_REPLAY_MODE");
-    if(explicit_paths)value=settings.recording.empty()?"play":"record";
-    previous_actions={};previous_legacy={};
-    frame_index=0;stopped=false;completed=false;failed=false;pending_error.clear();
-    if(!value || !*value)return true;
+    const auto& settings = kinoko::runtime::options();
+    const bool explicit_paths = !settings.recording.empty() || !settings.playback.empty();
+    const char* value = explicit_paths ? (settings.recording.empty() ? "play" : "record")
+                                       : SDL_getenv("KINOKO_REPLAY_MODE");
+    previous_actions = {};
+    previous_legacy = {};
+    frame_index = 0;
+    stopped = completed = failed = false;
+    pending_error.clear();
+    if (!value || !*value) return true;
+
     try {
-        kinoko::tas::start();
-        if(const char* path=SDL_getenv("KINOKO_REPLAY_DETAILS")) {
-            details.open(std::filesystem::u8path(path),std::ios::out);
-            if(!details)throw std::runtime_error("Cannot create replay details log");
-            const char* first=SDL_getenv("KINOKO_REPLAY_DETAILS_FROM");
-            details_from=first?std::stoull(first):0;
-        }
         const std::string requested(value);
-        if(requested!="record" && requested!="play")throw std::runtime_error("Unknown replay mode");
-        std::string identity=settings.identity;
-        if(!explicit_paths) {
-            std::ifstream marker(".replay-session");std::string marker_mode;std::getline(marker,marker_mode);
-            if(marker_mode!=requested)throw std::runtime_error("Use Record-Replay.cmd / Play-Replay.cmd to create an isolated session");
-            std::ifstream identity_file("session.identity");std::getline(identity_file,identity);
+        kinoko::tas::start();
+        if (requested != "record" && requested != "play")
+            throw std::runtime_error("Unknown replay mode");
+
+        std::string identity = settings.identity;
+        fs::path replay_path = requested == "record" ? settings.recording : settings.playback;
+        fs::path status_path = settings.status;
+        if (!explicit_paths) {
+            std::ifstream marker(".replay-session");
+            std::string marker_mode;
+            std::getline(marker, marker_mode);
+            if (marker_mode != requested)
+                throw std::runtime_error("Use Record-Replay.cmd / Play-Replay.cmd to create an isolated session");
+            std::ifstream identity_file("session.identity");
+            std::getline(identity_file, identity);
+            replay_path = "session.krec";
+            status_path = "replay-status.txt";
         }
-        const auto replay_path=explicit_paths?(requested=="record"?settings.recording:settings.playback):std::filesystem::path("session.krec");
-        mode=requested=="record"?Mode::Record:Mode::Playback;
-        status.open(explicit_paths?settings.status:std::filesystem::path("replay-status.txt"),std::ios::out|std::ios::trunc);
-        if(!status)throw std::runtime_error("Cannot create replay status log");
-        if(mode==Mode::Record) {
-            if(std::filesystem::exists(replay_path))throw std::runtime_error("Recording already exists; create a fresh session");
-            output.open(replay_path,std::ios::binary|std::ios::out);
-            writer=std::make_unique<kinoko::replay::Writer>(output,identity);
-        }else {
-            input.open(replay_path,std::ios::binary);
-            reader=std::make_unique<kinoko::replay::Reader>(input,identity);
-            if(kinoko::tas::enabled()) {
-                if(std::filesystem::exists(settings.tas_output))throw std::runtime_error("Branch already exists");
-                output.open(settings.tas_output,std::ios::binary|std::ios::out);
-                writer=std::make_unique<kinoko::replay::Writer>(output,identity);
+        if (fs::exists(status_path) && fs::exists(replay_path) && fs::equivalent(status_path, replay_path))
+            throw std::runtime_error("Replay status must differ from the recording/replay file");
+
+        mode = requested == "record" ? Mode::Record : Mode::Playback;
+        status.open(status_path);
+        if (!status) throw std::runtime_error("Cannot create replay status log");
+        fs::path branch;
+        if (mode == Mode::Record) {
+            start_writer(replay_path, identity, "Recording already exists; create a fresh session");
+        } else {
+            input.open(replay_path, std::ios::binary);
+            reader = std::make_unique<kinoko::replay::Reader>(input, identity);
+            if (kinoko::tas::enabled()) {
+                branch = settings.tas_output;
+                start_writer(branch, identity, "Branch already exists");
             }
         }
+        open_details(replay_path, status_path, branch);
         kinoko_simulation_enable(1);
-        kinoko::tas::set_flush_handler([]{output.flush();if(!output)throw std::runtime_error("Cannot publish paused replay prefix");});
-        note("Started "+requested+"; format 1; fixed simulation clock 60 Hz; identity "+identity);
+        kinoko::tas::set_flush_handler([] {
+            output.flush();
+            if (!output) throw std::runtime_error("Cannot publish paused replay prefix");
+        });
+        note("Started " + requested + "; format 1; fixed simulation clock 60 Hz; identity " + identity);
         return true;
-    }catch(const std::exception& e){fail(e.what());return false;}
+    } catch (const std::exception& e) {
+        fail(e.what());
+        return false;
+    }
 }
 bool kinoko_replay_begin_frame() {
     if(mode==Mode::Off)return true;

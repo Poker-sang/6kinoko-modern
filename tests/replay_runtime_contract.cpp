@@ -7,6 +7,7 @@
 #include "kinoko/game_host.h"
 #include "kinoko/game_runtime.h"
 #include "kinoko/actor_records.hpp"
+#include <vector>
 #include "kinoko/map_manager_records.hpp"
 #include "kinoko/input_manager.h"
 #include "kinoko/actor_priority.h"
@@ -59,6 +60,12 @@ bool reset() {
     sq_setdelegate(kinoko_primary_vm,-2);sq_pop(kinoko_primary_vm,1);
     return true;
 }
+bool parse(std::vector<std::string> arguments) {
+    std::vector<char*> argv;
+    for (auto& argument : arguments) argv.push_back(argument.data());
+    std::string error;
+    return kinoko::runtime::parse_options(static_cast<int>(argv.size()), argv.data(), error);
+}
 std::string status() {const auto& p=kinoko::runtime::options().status;std::ifstream in(p.empty()?std::filesystem::path("replay-status.txt"):p);return {std::istreambuf_iterator<char>(in),{}};}
 }
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"runtime replay contract line %d\n",__LINE__);return 1;}}while(0)
@@ -70,6 +77,8 @@ int main() {
     std::ofstream("session.identity")<<std::string(64,'a');std::ofstream(".replay-session")<<"record";
     SDL_Init(SDL_INIT_EVENTS);kinoko_replay_set_error_handler(report);
     auto* env=SDL_GetEnvironment();SDL_SetEnvironmentVariable(env,"KINOKO_REPLAY_MODE","record",true);
+    SDL_UnsetEnvironmentVariable(env, "KINOKO_REPLAY_DETAILS");
+    SDL_UnsetEnvironmentVariable(env, "KINOKO_REPLAY_DETAILS_FROM");
     CHECK(reset());
     // Actual first divergent cos operand from the cross-platform game replay.
     // Exercise the registered VM function under the game's upward rounding.
@@ -116,10 +125,6 @@ int main() {
         fs::create_directory(aliases);
         auto bytes=[](const fs::path& path){std::ifstream in(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
         const auto original_recording=bytes(recording);CHECK(!original_recording.empty());
-        auto parse=[&](std::vector<std::string> arguments){
-            std::vector<char*> argv;for(auto& argument:arguments)argv.push_back(argument.data());std::string error;
-            return kinoko::runtime::parse_options(int(argv.size()),argv.data(),error);
-        };
         auto arguments=[&](const char* mode,const fs::path& file,const fs::path& log){
             return std::vector<std::string>{"contract","--save-dir",(aliases/"save").u8string(),mode,file.u8string(),
                 "--replay-status",log.u8string(),"--replay-identity",std::string(64,'a')};
@@ -141,6 +146,20 @@ int main() {
             CHECK(!parse(args));
         }
         CHECK(bytes(recording)==original_recording && !fs::exists(log));
+
+        // A diagnostic path is resolved after startup changes the working directory.
+        CHECK(parse(arguments("--replay", recording, log)));
+        for (const auto& details : {fs::path("session.krec"), linked}) {
+            if (details == linked && link_error) continue;
+            CHECK(SDL_SetEnvironmentVariable(env, "KINOKO_REPLAY_DETAILS", details.u8string().c_str(), true));
+            const int prior = errors;
+            CHECK(!kinoko_replay_start());
+            CHECK(!kinoko_replay_finish(false));
+            CHECK(errors == prior + 1 && status().find("Replay details must differ") != std::string::npos);
+            CHECK(bytes(recording) == original_recording);
+        }
+        SDL_UnsetEnvironmentVariable(env, "KINOKO_REPLAY_DETAILS");
+
         // A record session ignores tas_output and may name its recording there.
         const auto fresh=aliases/"fresh.krec";
         auto args=arguments("--record",fresh,log);
@@ -153,8 +172,7 @@ int main() {
         fs::current_path(original);
         std::vector<std::string> arguments={"contract","--save-dir",run.u8string(),"--replay",(root/"record/session.krec").u8string(),
             "--replay-status",(run/"replay-status.txt").u8string(),"--replay-identity",std::string(64,'a')};
-        std::vector<char*> argv;for(auto& argument:arguments)argv.push_back(argument.data());std::string error;
-        CHECK(kinoko::runtime::parse_options(static_cast<int>(argv.size()),argv.data(),error));
+        CHECK(parse(arguments));
         SDL_UnsetEnvironmentVariable(env,"KINOKO_REPLAY_MODE");
         CHECK(reset() && kinoko_replay_start());const int prior_errors=errors;
         for(int i=0;i<4;++i) {
@@ -176,8 +194,8 @@ int main() {
     const auto tas=root/"tas";fs::create_directory(tas);
     std::vector<std::string> args={"contract","--save-dir",tas.u8string(),"--replay",(root/"record/session.krec").u8string(),
         "--replay-status",(tas/"status.txt").u8string(),"--replay-identity",std::string(64,'a'),"--tas-dir",tas.u8string(),"--tas-output",(tas/"branch.krec").u8string()};
-    std::vector<char*> av;for(auto& a:args)av.push_back(a.data());std::string error;
-    CHECK(kinoko::runtime::parse_options(int(av.size()),av.data(),error));CHECK(reset() && kinoko_replay_start());
+    CHECK(parse(args));
+    CHECK(reset() && kinoko_replay_start());
     std::ofstream(tas/"command.txt")<<"1 seek 2\n";
     for(int i=0;i<2;++i){CHECK(kinoko_replay_begin_frame());kinoko::input::Frame action;
         kinoko_replay_input(&input_manager,action);camera.x+=float(action.held[kinoko::input::Jump]);CHECK(evaluate("score += rand();"));
@@ -204,7 +222,7 @@ int main() {
     {std::ifstream in(tas/"branch.krec",std::ios::binary);kinoko::replay::Reader branch(in,std::string(64,'a'));CHECK(branch.count()==3);}
     // Rebuild argument list explicitly (option,value pairs).
     args={"contract","--save-dir",tas.u8string(),"--replay",(tas/"branch.krec").u8string(),"--replay-status",(tas/"verify.txt").u8string(),"--replay-identity",std::string(64,'a')};
-    av.clear();for(auto& a:args)av.push_back(a.data());CHECK(kinoko::runtime::parse_options(int(av.size()),av.data(),error));
+    CHECK(parse(args));
     const int before=errors;CHECK(reset() && kinoko_replay_start());
     for(int i=0;i<3;++i){CHECK(kinoko_replay_begin_frame());kinoko::input::Frame a;kinoko_replay_input(&input_manager,a);
         camera.x+=float(a.held[kinoko::input::Jump]);CHECK(evaluate("score += rand();"));kinoko_replay_end_frame();}
@@ -219,7 +237,7 @@ int main() {
         args={"contract","--save-dir",edit.u8string(),"--replay",(root/"record/session.krec").u8string(),
             "--replay-status",(edit/"generate.txt").u8string(),"--replay-identity",std::string(64,'a'),
             "--tas-dir",edit.u8string(),"--tas-output",(edit/"edited.krec").u8string()};
-        av.clear();for(auto& a:args)av.push_back(a.data());CHECK(kinoko::runtime::parse_options(int(av.size()),av.data(),error));
+        CHECK(parse(args));
         CHECK(reset() && kinoko_replay_start());std::ofstream(edit/"command.txt")<<"1 seek 4\n";
         int held=0;const auto prior=errors;
         for(int f=0;f<4;++f){CHECK(kinoko_replay_begin_frame());kinoko::input::Frame a;
@@ -230,7 +248,7 @@ int main() {
         kinoko_replay_finish();CHECK(errors==prior);
         args={"contract","--save-dir",edit.u8string(),"--replay",(edit/"edited.krec").u8string(),
             "--replay-status",(edit/"verify.txt").u8string(),"--replay-identity",std::string(64,'a')};
-        av.clear();for(auto& a:args)av.push_back(a.data());CHECK(kinoko::runtime::parse_options(int(av.size()),av.data(),error));
+        CHECK(parse(args));
         CHECK(reset() && kinoko_replay_start());
         for(int f=0;f<4;++f){CHECK(kinoko_replay_begin_frame());kinoko::input::Frame a;kinoko_replay_input(&input_manager,a);
             camera.x+=float(a.held[kinoko::input::Jump]);CHECK(evaluate("score += rand();"));kinoko_replay_end_frame();}
@@ -245,7 +263,7 @@ int main() {
         args={"contract","--save-dir",edited.u8string(),"--replay",(root/"record/session.krec").u8string(),
             "--replay-status",(edited/"generate.txt").u8string(),"--replay-identity",std::string(64,'a'),
             "--tas-dir",edited.u8string(),"--tas-output",(edited/"edited.krec").u8string()};
-        av.clear();for(auto& argument:args)av.push_back(argument.data());CHECK(kinoko::runtime::parse_options(int(av.size()),av.data(),error));
+        CHECK(parse(args));
         CHECK(reset() && kinoko_replay_start());std::ofstream(edited/"command.txt")<<"1 speed 400\n";
         int duration=0;const int prior=errors;
         for(int frame=0;frame<length;++frame){
@@ -257,7 +275,7 @@ int main() {
         kinoko_replay_finish();CHECK(errors==prior);
         args={"contract","--save-dir",edited.u8string(),"--replay",(edited/"edited.krec").u8string(),
             "--replay-status",(edited/"verify.txt").u8string(),"--replay-identity",std::string(64,'a')};
-        av.clear();for(auto& argument:args)av.push_back(argument.data());CHECK(kinoko::runtime::parse_options(int(av.size()),av.data(),error));
+        CHECK(parse(args));
         CHECK(reset() && kinoko_replay_start());
         for(int frame=0;frame<length;++frame){CHECK(kinoko_replay_begin_frame());kinoko::input::Frame actions;kinoko_replay_input(&input_manager,actions);
             camera.x+=float(actions.held[kinoko::input::Jump]);CHECK(evaluate("score += rand();"));kinoko_replay_end_frame();}
