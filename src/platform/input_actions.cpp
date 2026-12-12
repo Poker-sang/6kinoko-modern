@@ -4,17 +4,24 @@
 #include <sstream>
 
 namespace kinoko::input {
-void publish(const Frame& frame,KinokoActionState& state) {
-    static_assert(Count==19);
-    std::copy_n(frame.held,Count,state.held);
-    std::copy_n(frame.released,Count,state.released);
-    auto* out=state.published;
-    std::copy_n(frame.held,Count,out);
-    out[Count]=out[Left] ? -out[Left]:out[Right];
-    out[Count+1]=out[Up] ? -out[Up]:out[Down];
-    out[Count+2]=out[MenuLeft] ? -out[MenuLeft]:out[MenuRight];
-    out[Count+3]=out[MenuUp] ? -out[MenuUp]:out[MenuDown];
-    out[Door]=-out[Door];out[PipeUp]=-out[PipeUp];
+namespace {
+// Match the 32-bit counter bits used by input aggregation, including INT32_MIN.
+int32_t negate_count(int32_t value) {
+    return value == std::numeric_limits<int32_t>::min() ? value : -value;
+}
+}
+void publish(const Frame& frame, KinokoActionState& state) {
+    static_assert(Count == 19);
+    std::copy_n(frame.held, Count, state.held);
+    std::copy_n(frame.released, Count, state.released);
+    auto* out = state.published;
+    std::copy_n(frame.held, Count, out);
+    out[Count] = out[Left] ? negate_count(out[Left]) : out[Right];
+    out[Count + 1] = out[Up] ? negate_count(out[Up]) : out[Down];
+    out[Count + 2] = out[MenuLeft] ? negate_count(out[MenuLeft]) : out[MenuRight];
+    out[Count + 3] = out[MenuUp] ? negate_count(out[MenuUp]) : out[MenuDown];
+    out[Door] = negate_count(out[Door]);
+    out[PipeUp] = negate_count(out[PipeUp]);
 }
 Bindings classic_bindings() {
     Bindings result;
@@ -23,9 +30,9 @@ Bindings classic_bindings() {
 }
 int32_t legacy_count(Action a,const Sample& s) {
     switch(a) {
-    case Left: case MenuLeft: return s.x<0 ? -s.x:0;
+    case Left: case MenuLeft: return s.x < 0 ? negate_count(s.x) : 0;
     case Right: case MenuRight: return s.x>0 ? s.x:0;
-    case Up: case Door: case PipeUp: case MenuUp: return s.y<0 ? -s.y:0;
+    case Up: case Door: case PipeUp: case MenuUp: return s.y < 0 ? negate_count(s.y) : 0;
     case Down: case PipeDown: case MenuDown: return s.y>0 ? s.y:0;
     case Jump: case Confirm: return s.buttons[0];
     case Attack: case Run: case Carry: return s.buttons[3];

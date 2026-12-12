@@ -11,6 +11,7 @@ int main() {
     std::stringstream stream(std::ios::in|std::ios::out|std::ios::binary);
     Writer writer(stream,identity);Frame a;
     a.actions.held[kinoko::input::Jump]=2;a.actions.held[kinoko::input::Door]=3;
+    a.actions.held[kinoko::input::MenuUp] = std::numeric_limits<int32_t>::min();
     a.actions.released[kinoko::input::Attack]=1;
     a.legacy.x=-13;a.legacy.y=std::numeric_limits<int32_t>::min();a.legacy.buttons[0]=9;a.legacy.digits[8]=4;
     a.random_before=1;a.random_after=0xdeadbeef;a.checkpoint=0x1234567887654321ull;a.clock=1000;
@@ -26,6 +27,10 @@ int main() {
     CHECK(read.legacy.digits[8]==4 && read.actions.held[kinoko::input::Jump]==2 && same_checkpoint(read,a));
     KinokoActionState state{};kinoko::input::publish(read.actions,state);
     CHECK(state.published[kinoko::input::Door]==-3 && state.released[kinoko::input::Attack]==1);
+    CHECK(state.published[kinoko::input::Count + 3] == std::numeric_limits<int32_t>::min());
+    kinoko::input::Sample sample;
+    sample.y = read.legacy.y;
+    CHECK(kinoko::input::legacy_count(kinoko::input::Up, sample) == std::numeric_limits<int32_t>::min());
     // Script suppression must not reset the persistent held counter.
     state.published[kinoko::input::Jump]=0;CHECK(state.held[kinoko::input::Jump]==2);
     CHECK(reader.next(read) && same_checkpoint(read,b));CHECK(!reader.next(read));
