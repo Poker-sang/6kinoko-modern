@@ -1,8 +1,10 @@
 #include "kinoko/tas_bridge.hpp"
 #include "kinoko/tas_edit_plan.hpp"
+#include "kinoko/replay.hpp"
 #include "kinoko/runtime_options.hpp"
 #include "kinoko/audio_output.hpp"
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -15,7 +17,10 @@ namespace {
 std::atomic<bool> stopping{false};
 std::atomic<uint64_t> count{0};
 std::atomic<uint32_t> window_mask{0};
-std::atomic<int> window_command{0};
+enum class WindowCommand { none, step, toggle };
+std::atomic<WindowCommand> window_command{WindowCommand::none};
+struct Shortcuts { bool step, toggle, record; };
+Shortcuts previous_keys{};
 std::atomic<bool> focus_requested{false};
 uint64_t shortcut_sequence=0;
 std::atomic<uint32_t> speed_percent{100};
@@ -96,9 +101,9 @@ void pump_window(SDL_Window* window) {
     set(SDL_SCANCODE_A,(1u<<12)|(1u<<13));set(SDL_SCANCODE_C,1u<<14);
     set(SDL_SCANCODE_SPACE,1u<<4);set(SDL_SCANCODE_RETURN,1u<<11);set(SDL_SCANCODE_ESCAPE,1u<<13);
     window_mask=value;
-    static bool prev_step=false,prev_toggle=false,prev_record=false;
-    const bool record=focused&&keys[SDL_SCANCODE_F8];
-    if(record&&!prev_record) {
+    const Shortcuts pressed{focused && keys[SDL_SCANCODE_F10], focused && keys[SDL_SCANCODE_F9],
+        focused && keys[SDL_SCANCODE_F8]};
+    if (pressed.record && !previous_keys.record) {
         // The editor owns takeover/recovery; queue an intent, never mutate
         // recording mode locally. Unique files retain clicks while it is busy.
         const auto id=++shortcut_sequence;
@@ -107,11 +112,9 @@ void pump_window(SDL_Window* window) {
         out << "KTASKEY1 " << id << " toggle-recording\n";
         close_and_replace(out, temporary, directory() / ("shortcut-" + std::to_string(id) + ".txt"));
     }
-    const bool step=focused&&keys[SDL_SCANCODE_F10],toggle=focused&&keys[SDL_SCANCODE_F9];
-    if(step&&!prev_step)window_command=1;
-    else if(toggle&&!prev_toggle)window_command=2;
-    prev_step=step;prev_toggle=toggle;
-    prev_record=record;
+    if (pressed.step && !previous_keys.step) window_command = WindowCommand::step;
+    else if (pressed.toggle && !previous_keys.toggle) window_command = WindowCommand::toggle;
+    previous_keys = pressed;
 }
 void start(){
     if(!enabled())return;
@@ -123,6 +126,9 @@ void start(){
     published_sequence=UINT64_MAX;last_publish_ns=0;
     snapshot_requested=false;
     focus_requested=false;
+    window_mask = 0;
+    window_command = WindowCommand::none;
+    previous_keys = {};
     const auto plan=directory()/"edit.bin";
     if(std::filesystem::exists(plan)){std::ifstream in(plan,std::ios::binary);edits.read(in);}
     std::ofstream capabilities(directory() / "capabilities.txt");
@@ -152,9 +158,11 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
     if(!live && !edits.masks.empty() && total!=edits.source_count)throw std::runtime_error("TAS edit plan/source length mismatch");
     while(!stopping.load()) {
         const auto profile_tick=profiling()?SDL_GetTicksNS():0;
-        const int local=window_command.exchange(0);
-        if(!fast_seeking() && edits.masks.empty() && local==1){free_run=false;target=frames+1;}
-        if(!fast_seeking() && edits.masks.empty() && local==2){free_run=!free_run;target=frames;}
+        const auto local = window_command.exchange(WindowCommand::none);
+        if (!fast_seeking() && edits.masks.empty()) {
+            if (local == WindowCommand::step) { free_run = false; target = frames + 1; }
+            if (local == WindowCommand::toggle) { free_run = !free_run; target = frames; }
+        }
         uint64_t seq=0,arg=0;std::string verb;bool read=false;
         // Fast simulation can execute thousands of frames per second. Poll the
         // control file at most every 2 ms while advancing, always at the target.
@@ -174,10 +182,14 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
             if(verb=="snapshot"){free_run=false;target=frames;snapshot_requested=true;return true;}
             if(verb=="focus" && !embedded())focus_requested=true;
             if(verb=="target"){free_run=false;target=arg;}
-            if(verb=="seek") {
-                const auto limit=edits.masks.empty()?total:edits.masks.size();
-                if(!arg || ((!live || !edits.masks.empty()) && arg>limit))throw std::runtime_error("TAS seek target outside recording");
-                free_run=false;target=arg;fast_target=arg;fast_seek=frames<target;
+            if (verb == "seek") {
+                const auto limit = edits.masks.empty() ? total : edits.masks.size();
+                if (!arg || ((!live || !edits.masks.empty()) && arg > limit))
+                    throw std::runtime_error("TAS seek target outside recording");
+                free_run = false;
+                target = std::min(arg, replay::maximum_frames);
+                fast_target = target;
+                fast_seek = frames < target;
                 next_frame_ns=0;audio::mute_output(fast_seeking());
                 if(fast_seeking())begin_profile(frames);
             }
@@ -186,10 +198,21 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
                 if(arg!=25 && arg!=50 && arg!=75 && arg!=100 && arg!=200 && arg!=400)throw std::runtime_error("Unsupported TAS speed");
                 speed_percent=uint32_t(arg);next_frame_ns=0;
             }
-            if(verb=="takeover"){takeover=true;free_run=false;target=frames;mask=0;}
+            if (verb == "takeover") {
+                takeover = frames < replay::maximum_frames;
+                free_run = false;
+                target = frames;
+                mask = 0;
+            }
         }
-        if(!edits.masks.empty()){total=edits.masks.size();if(frames>=total){free_run=false;target=frames;}}
-        if(!live && frames>=total && !takeover) {free_run=false;target=frames;}
+        if (!edits.masks.empty()) total = edits.masks.size();
+        // Pause before the writer rejects another frame. Leave the last
+        // complete prefix available to snapshot and stop commands.
+        const bool at_end = frames >= total && (!edits.masks.empty() || (!live && !takeover));
+        if (frames >= replay::maximum_frames || at_end) {
+            free_run = false;
+            target = frames;
+        }
         const bool advance=free_run || frames<target;
         if(profile_tick)profile_time(ProfileStage::boundary_io,SDL_GetTicksNS()-profile_tick);
         if(focus_requested.load()){SDL_Delay(1);continue;}
@@ -218,7 +241,7 @@ uint32_t input_mask() {
     // The editor sends a zero mask on focus loss and refreshes its input lease every tick.
     std::error_code ec;const auto time=std::filesystem::last_write_time(directory()/"input.txt",ec);
     if(ec || std::filesystem::file_time_type::clock::now()-time>std::chrono::seconds(1))mask=0;
-    return (mask | window_mask.load()) & ((1u<<19)-1);
+    return (mask | window_mask.load()) & ((1u << input::Count) - 1);
 }
 void completed(uint64_t frames){count=frames;}
 uint64_t frame_number(){return count.load();}
