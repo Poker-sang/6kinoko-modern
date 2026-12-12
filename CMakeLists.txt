@@ -477,6 +477,15 @@ add_executable(kinoko_actor_pool_contract tests/actor_pool_contract.cpp src/reco
 target_include_directories(kinoko_actor_pool_contract PRIVATE include)
 add_test(NAME actor_pool_contract COMMAND kinoko_actor_pool_contract)
 
+add_executable(kinoko_actor_manager_contract tests/actor_manager_contract.cpp
+    src/reconstructed/actor_manager.cpp src/reconstructed/actor_priority.cpp
+    src/reconstructed/actor_owner_list.cpp src/reconstructed/native_buffer.cpp)
+target_include_directories(kinoko_actor_manager_contract PRIVATE include)
+if(MSVC)
+    target_compile_options(kinoko_actor_manager_contract PRIVATE /Od /RTC1)
+endif()
+add_test(NAME actor_manager_contract COMMAND kinoko_actor_manager_contract)
+
 add_executable(kinoko_string_atlas_contract tests/string_atlas_contract.cpp src/reconstructed/string_render.cpp)
 target_link_libraries(kinoko_string_atlas_contract PRIVATE kinoko_legacy_string)
 add_test(NAME string_atlas_contract COMMAND kinoko_string_atlas_contract)
@@ -499,7 +508,7 @@ function(kinoko_add_compatibility_contracts)
     endforeach()
 endfunction()
 kinoko_add_compatibility_contracts(
-    map_layer_binding act_layer_span act_script_text actor_pool bitmap savedata_file bytecode_wire
+    map_layer_binding act_layer_span act_script_text actor_pool actor_manager bitmap savedata_file bytecode_wire
     file_archive script_random runtime_services directory_search input_actions input_script
     replay replay_runtime mod_resources mod_scripts
 )
@@ -859,13 +868,6 @@ target_include_directories(kinoko_actor_initialization_contract PRIVATE include
     "${KINOKO_SQUIRREL2_ROOT}/include")
 target_compile_options(kinoko_actor_initialization_contract PRIVATE /Od /RTC1)
 add_test(NAME actor_initialization_contract COMMAND kinoko_actor_initialization_contract)
-
-add_executable(kinoko_actor_manager_contract tests/actor_manager_contract.cpp
-    src/reconstructed/actor_manager.cpp src/reconstructed/actor_priority.cpp
-    src/reconstructed/native_buffer.cpp)
-target_include_directories(kinoko_actor_manager_contract PRIVATE include)
-target_compile_options(kinoko_actor_manager_contract PRIVATE /Od /RTC1)
-add_test(NAME actor_manager_contract COMMAND kinoko_actor_manager_contract)
 
 add_executable(kinoko_actor_lifecycle_contract tests/actor_lifecycle_contract.cpp)
 target_include_directories(kinoko_actor_lifecycle_contract PRIVATE include "${KINOKO_BOOST_ROOT}"
