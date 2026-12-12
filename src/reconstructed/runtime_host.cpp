@@ -15,6 +15,7 @@
 #include "kinoko/collision_records.hpp"
 #include "kinoko/input_manager.h"
 #include <array>
+#include <cinttypes>
 #include <cstddef>
 #include "kinoko/legacy_string.hpp"
 #include "kinoko/squirrel_host_object.hpp"
@@ -345,30 +346,23 @@ static SQVM* kinoko_exchange_source_receiver(SQVM* vm) {
 }
 
 KINOKO_NOINLINE struct SQVM* kinoko_stack_vm(void) {
-    if (kinoko_explicit_vm != 0)
-        return kinoko_explicit_vm;
-    static int32_t null_stack_trace_count;
-    
-    if (kinoko_primary_vm != NULL) {
-        auto* vm = kinoko_primary_vm;
-        const auto stack = kinoko_sq_stack_snapshot(kinoko_primary_vm);
-        const uintptr_t stack_block = reinterpret_cast<uintptr_t>(stack.storage);
-        if ((stack_block == 0 || stack_block < 0x02000000u ||
-             stack_block >= 0x70000000u) &&
-            null_stack_trace_count < 16) {
-            kinoko_trace_i32("stack-vm-invalid", (int32_t)(intptr_t)vm);
-            kinoko_trace_i32("stack-vm-block", (int32_t)stack_block);
+    if (kinoko_explicit_vm) return kinoko_explicit_vm;
+    if (auto* vm = kinoko_primary_vm) {
+        static int32_t null_stack_trace_count;
+        const auto stack = kinoko_sq_stack_snapshot(vm);
+        // The native VM allocator makes no guarantees about the address range.
+        if (!stack.storage && null_stack_trace_count < 16) {
+            using kinoko::script::diagnostic_address;
+            kinoko_trace_i32("stack-vm-invalid", diagnostic_address(vm));
+            kinoko_trace_i32("stack-vm-block", diagnostic_address(stack.storage));
             kinoko_trace_i32("stack-vm-top", stack.top);
             kinoko_trace_i32("stack-vm-base", stack.base);
-            kinoko_trace_i32("stack-vm-caller",
-                             (int32_t)(uintptr_t)KINOKO_RETURN_ADDRESS());
+            kinoko_trace_i32("stack-vm-caller", diagnostic_address(KINOKO_RETURN_ADDRESS()));
             ++null_stack_trace_count;
         }
         return vm;
     }
-    if (kinoko_active_vm != 0)
-        return kinoko_active_vm;
-    return 0;
+    return kinoko_active_vm;
 }
 
 static std::atomic<int32_t> kinoko_map_binding_watch_value;
@@ -377,7 +371,7 @@ static std::atomic<int32_t> kinoko_map_binding_watch_initialized;
 
 static std::atomic<int32_t> kinoko_map_binding_watch_busy;
 
-static std::atomic<int32_t> kinoko_primary_vm_watch_value;
+static std::atomic<uintptr_t> kinoko_primary_vm_watch_value;
 
 static std::atomic<int32_t> kinoko_primary_vm_watch_initialized;
 
@@ -405,19 +399,16 @@ static KINOKO_NOINLINE void kinoko_watch_map_binding(void) {
 }
 
 static KINOKO_NOINLINE void kinoko_watch_primary_vm(void) {
-    int32_t current;
-    char message[160];
-
     if (kinoko_primary_vm_watch_busy != 0)
         return;
     kinoko_primary_vm_watch_busy = 1;
-    current = (int32_t)(intptr_t)kinoko_primary_vm;
+    const auto current = reinterpret_cast<uintptr_t>(kinoko_primary_vm);
     if (kinoko_primary_vm_watch_initialized == 0 ||
         current != kinoko_primary_vm_watch_value) {
-        std::snprintf(message,sizeof(message),
-                  "watch:g644=0x%08lX caller=0x%08lX",
-                  (unsigned long)current,
-                  (unsigned long)(uintptr_t)KINOKO_RETURN_ADDRESS());
+        char message[160];
+        std::snprintf(message, sizeof(message),
+                      "watch:g644=0x%08" PRIXPTR " caller=0x%08" PRIXPTR,
+                      current, reinterpret_cast<uintptr_t>(KINOKO_RETURN_ADDRESS()));
         kinoko_trace(message);
         kinoko_primary_vm_watch_value = current;
         kinoko_primary_vm_watch_initialized = 1;
