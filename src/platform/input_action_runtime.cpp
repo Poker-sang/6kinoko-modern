@@ -7,6 +7,7 @@
 #include "kinoko/runtime_paths.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <memory>
 #include <string>
 
 namespace {
@@ -14,24 +15,28 @@ int key_scan(const std::string& name) {
     auto code=SDL_GetScancodeFromName(name.c_str());
     return code==SDL_SCANCODE_UNKNOWN ? -1:kinoko::platform::legacy_scan(code);
 }
+std::string bindings_path() {
+    if (!kinoko::runtime::options().save_dir.empty())
+        return kinoko::runtime::save_path("input-actions.cfg");
+    const auto directory = kinoko::runtime::executable_directory(SDL_GetBasePath());
+    if (directory.empty()) return {};
+    return (directory / "input-actions.cfg").u8string();
+}
+
 const kinoko::input::Bindings& bindings() {
     static const auto value=[] {
-        auto result=kinoko::input::classic_bindings();
-        auto directory = kinoko::runtime::options().save_dir;
-        if (directory.empty()) directory = kinoko::runtime::executable_directory(SDL_GetBasePath());
-        if (directory.empty()) return result;
-        const auto path = (directory / "input-actions.cfg").u8string();
+        auto result = kinoko::input::classic_bindings();
+        const auto path = bindings_path();
         SDL_PathInfo info{};
-        if(!SDL_GetPathInfo(path.c_str(),&info))return result;
-        size_t size=0;void* bytes=SDL_LoadFile(path.c_str(),&size);
+        if (path.empty() || !SDL_GetPathInfo(path.c_str(), &info)) return result;
+        size_t size = 0;
+        std::unique_ptr<void, decltype(&SDL_free)> bytes(SDL_LoadFile(path.c_str(), &size), SDL_free);
         std::string error;
-        if(!bytes)error="Cannot read input-actions.cfg";
-        else {
-            kinoko::input::parse_bindings(std::string_view(static_cast<char*>(bytes),size),result,error,key_scan);
-            SDL_free(bytes);
-        }
-        if(!error.empty())SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Input bindings",
-            (error+"\nUsing original keyconfig.dat bindings for all actions.").c_str(),nullptr);
+        if (!bytes) error = "Cannot read input-actions.cfg";
+        else kinoko::input::parse_bindings(std::string_view(static_cast<char*>(bytes.get()), size), result, error, key_scan);
+        if (!error.empty())
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Input bindings",
+                (error + "\nUsing original keyconfig.dat bindings for all actions.").c_str(), nullptr);
         return result;
     }();
     return value;

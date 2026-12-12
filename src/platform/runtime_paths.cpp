@@ -79,12 +79,24 @@ bool parse_options(int argc, char** argv, std::string& error) {
 }
 
 std::string save_path(const char* name) {
-    if(!name)return {};
-    if(settings.save_dir.empty())return name;
-    const auto relative=std::filesystem::u8path(name).lexically_normal();
-    if(relative.empty() || relative.has_root_path())return {};
-    for(const auto& part:relative)if(part=="..")return {};
-    return (settings.save_dir/relative).u8string();
+    namespace fs = std::filesystem;
+    if (!name || !*name) return {};
+    try {
+        if (settings.save_dir.empty()) return name;
+        const auto relative = fs::u8path(name).lexically_normal();
+        if (relative.has_root_path() || !relative.has_filename() || relative == "." || *relative.begin() == "..")
+            return {};
+
+        // A new leaf may not exist yet, but an existing parent can be a link.
+        const auto candidate = settings.save_dir / relative;
+        const auto root = fs::canonical(settings.save_dir);
+        const auto resolved = fs::weakly_canonical(candidate).lexically_relative(root);
+        if (resolved.empty() || resolved == "." || resolved.is_absolute() || *resolved.begin() == "..")
+            return {};
+        return candidate.u8string();
+    } catch (const std::exception&) {
+        return {};
+    }
 }
 std::filesystem::path executable_directory(const char* sdl_base_path) {
     if (!sdl_base_path || !*sdl_base_path) return {};

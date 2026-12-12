@@ -350,6 +350,24 @@ int main() {
         require(file_call(vm,"marisaA.dat","destination",false),"load from selected directory");
         require(!file_call(vm,"../escape.dat","source",true),"reject path escaping save directory");
         require(!file_call(vm,saved,"source",true),"reject absolute path bypass");
+        namespace fs = std::filesystem;
+        fs::create_directory(isolated / "child");
+        require(file_call(vm, "child/inside.dat", "source", true), "allow a new save in a real subdirectory");
+        const auto original = read_bytes(saved);
+        std::error_code link_error;
+        fs::create_directory_symlink(fs::path(saved).parent_path(), isolated / "outside", link_error);
+        if (!link_error) {
+            require(!file_call(vm, "outside/roundtrip.dat", "blank", true), "reject save through a parent link");
+            require(!file_call(vm, "outside/new.dat", "source", true), "reject new save through a parent link");
+            require(!fs::exists(fs::path(saved).parent_path() / "new.dat"), "no new save outside the session");
+        } else std::fprintf(stderr, "Directory symlink unavailable: %s\n", link_error.message().c_str());
+        fs::create_symlink(saved, isolated / "external.dat", link_error);
+        if (!link_error) {
+            require(!file_call(vm, "external.dat", "destination", false), "reject read through an external link");
+            require(!file_call(vm, "external.dat", "blank", true), "preserve an external link on save");
+            require(fs::is_symlink(isolated / "external.dat"), "external link remains intact");
+        } else std::fprintf(stderr, "File symlink unavailable: %s\n", link_error.message().c_str());
+        require(read_bytes(saved) == original, "escaped operations leave external bytes intact");
         require(kinoko::runtime::parse_options(1,args,error),"reset ordinary paths");
         require(sq_gettop(vm)==0,"final stack balance");
         std::puts("PASS: savedata roundtrip, wire compatibility, cycle/depth guards, stack recovery and file failures");
