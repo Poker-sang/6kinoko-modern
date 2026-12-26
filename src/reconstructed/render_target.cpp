@@ -1,35 +1,26 @@
-#include "kinoko/runtime_util.hpp"
-#include "graphics_texture.hpp"
-#include "kinoko/critical_section.h"
-#include "kinoko/renderer.h"
-#include "kinoko/quad_render.h"
-#include "kinoko/act_draw_records.hpp"
-#include "kinoko/act_texture_resource.hpp"
-#include "kinoko/graphics_lock.hpp"
-#include "kinoko/graphics_device.h"
 #include "kinoko/render_target.h"
+#include "graphics_texture.hpp"
+#include "kinoko/quad_render.h"
+#include "kinoko/act_texture_resource.hpp"
+#include "kinoko/device_listeners.hpp"
+#include "kinoko/graphics_lock.hpp"
 #include "kinoko/texture_store.h"
-#include "kinoko/memory_access.hpp"
-#include "kinoko/script_diagnostics.hpp"
 #include "kinoko/com_owner.hpp"
-
 #include "kinoko/graphics_api.hpp"
 #include <algorithm>
+#include <bitset>
 #include <set>
-#include "kinoko/device_listeners.hpp"
-#include <stdexcept>
-#include "kinoko/legacy_abi.h"
+
 namespace {
-
-
-// 401DC0 -> 402670/402360 stores the unsigned handle as a 20-byte set-node
-// value. It does not AddRef/retain the texture; the set owns only its nodes.
-std::set<uint32_t> render_targets;
+// Registration returns a texture slot or zero. Keep the non-owning set
+// without allocating after the store has adopted the texture.
+std::bitset<KINOKO_TEXTURE_CAPACITY> render_targets;
 std::set<uint32_t> depth_targets;
 kinoko::graphics::DeviceListeners device_listeners;
 using GraphicsLock=kinoko::graphics::Lock;
 int32_t create(uint32_t width,uint32_t height) {
-    if(kinoko_graphics.capabilities.TextureCaps&0x20) width=height=(std::max)(width,height);
+    if (kinoko_graphics.capabilities.TextureCaps & kinoko::graphics::texture_caps_squareonly)
+        width = height = (std::max)(width, height);
     kinoko::render::GraphicsTexture texture(kinoko_graphics.device);
     {
         GraphicsLock lock;
@@ -39,12 +30,13 @@ int32_t create(uint32_t width,uint32_t height) {
     const int32_t handle=kinoko_texture_register(texture.get(),width,height);
     if(handle) texture.detach();
     // Original inserts the returned handle even when registration returned 0.
-    render_targets.insert(static_cast<uint32_t>(handle));
+    render_targets.set(static_cast<std::size_t>(handle));
     return handle;
 }
 }
 extern "C" void kinoko_initialize_renderer_sets(void) {
-    render_targets.clear();depth_targets.clear();
+    render_targets.reset();
+    depth_targets.clear();
 }
 extern "C" int32_t kinoko_set_render_target(int32_t handle) {
     // 401E60 selects level zero, releases the temporary surface reference,
@@ -73,7 +65,12 @@ extern "C" int32_t __fastcall kinoko_method_create_render_target(KinokoActResour
     view.source_width = static_cast<float>(width);
     view.source_height = static_cast<float>(height);
     view.auto_size = uint8_t{0};
-    view.texture = create(static_cast<uint32_t>(width),static_cast<uint32_t>(height));
+    const auto handle = create(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+    // A clone may own a retained reference distinct from the visible handle.
+    const auto previous = view.take_texture_reference();
+    view.texture = handle;
+    if (handle) view.borrows_texture = 0;
+    if (previous) kinoko_texture_release(previous);
     return 1;
 }
 

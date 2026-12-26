@@ -47,7 +47,9 @@ add_library(kinoko_game_graphics STATIC src/platform/gpu_game_device.cpp)
 target_include_directories(kinoko_game_graphics PUBLIC include)
 target_link_libraries(kinoko_game_graphics PUBLIC kinoko_gpu kinoko_platform)
 target_compile_features(kinoko_game_graphics PUBLIC cxx_std_17)
-add_executable(kinoko_gpu_resource_contract tests/gpu_resource_contract.cpp)
+add_executable(kinoko_gpu_resource_contract tests/gpu_resource_contract.cpp
+    src/reconstructed/texture_store.cpp src/reconstructed/texture_binding.cpp
+    src/reconstructed/render_target.cpp src/reconstructed/render_state.cpp)
 target_link_libraries(kinoko_gpu_resource_contract PRIVATE kinoko_game_graphics)
 add_test(NAME gpu_resource_contract COMMAND kinoko_gpu_resource_contract)
 

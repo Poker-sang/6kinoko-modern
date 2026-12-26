@@ -25,8 +25,7 @@ struct TextureResource final {
     float source_x = 0, source_y = 0, source_width = 0, source_height = 0;
     std::uint8_t borrows_texture = 0;
     std::uint8_t auto_size = 1;
-    // Store the retained reference separately: scripts/create-target may change
-    // the visible handle without changing which reference the clone acquired.
+    // Scripts can change the visible handle independently of a clone's retained reference.
     std::int32_t retained_texture = 0;
 
     TextureResource() = default;

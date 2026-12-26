@@ -40,7 +40,8 @@ extern "C" int32_t kinoko_texture_register(
     kinoko::graphics::BaseTexture *texture, uint32_t width, uint32_t height) {
     if (!texture) return 0;
     for (int32_t handle = 1; handle < KINOKO_TEXTURE_CAPACITY; ++handle) {
-        if (owners[handle].references) continue;
+        // Final Release can reenter registration before the retiring slot is cleared.
+        if (owners[handle].references || kinoko_texture_slots[handle].texture) continue;
         owners[handle].references = 1;
         kinoko_texture_slots[handle] = {texture, width, height};
         return handle;
