@@ -464,11 +464,11 @@ if(MSVC)
 endif()
 add_test(NAME bytecode_wire_contract COMMAND kinoko_bytecode_wire_contract)
 set_tests_properties(bytecode_wire_contract PROPERTIES TIMEOUT 60)
-add_executable(kinoko_file_archive_contract tests/file_archive_contract.cpp
+add_executable(kinoko_file_archive_contract tests/file_archive_contract.cpp tests/allocation_failure.cpp
     src/reconstructed/file_io.cpp src/reconstructed/archive_store.cpp
     src/reconstructed/archive_random.cpp)
 target_include_directories(kinoko_file_archive_contract PRIVATE include)
-target_link_libraries(kinoko_file_archive_contract PRIVATE kinoko_zlib kinoko_file_service)
+target_link_libraries(kinoko_file_archive_contract PRIVATE kinoko_core kinoko_zlib kinoko_file_service)
 add_test(NAME file_archive_contract COMMAND kinoko_file_archive_contract)
 include(cmake/Mods.cmake)
 

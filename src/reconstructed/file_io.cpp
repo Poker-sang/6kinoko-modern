@@ -20,6 +20,9 @@ KinokoArchiveReader* KINOKO_METHOD_ENTRY destroy(KinokoArchiveReader* reader, vo
     return reader;
 }
 int32_t open_file(KinokoArchiveReader* reader, const char* path, bool write) {
+    // Virtual Open can reuse a live stream, including an exclusive writer.
+    if (!reader) return 0;
+    kinoko_file_close(reader->handle);
     reader->handle = kinoko_file_open(path, write ? KINOKO_FILE_WRITE : KINOKO_FILE_READ_SHARED);
     return reader->handle != nullptr;
 }

@@ -14,7 +14,8 @@ bool AssetStore::mount(const std::filesystem::path& path, std::string& error) {
     for (std::size_t i = 0; i < mounted.entries().size(); ++i) {
         locations_[mounted.entries()[i].path] = {archives_.size() - 1, i};
     }
-    mounted_paths_.push_back(path.string());
+    // Growing archives_ may have invalidated a path borrowed from this store.
+    mounted_paths_.push_back(mounted.summary().path.string());
     return true;
 }
 

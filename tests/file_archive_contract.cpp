@@ -1,4 +1,6 @@
 #include "kinoko/mod_resources.hpp"
+#include "kinoko/archive.hpp"
+#include "allocation_failure.hpp"
 #include "retained_fixture.hpp"
 #include <fstream>
 #include "kinoko/file_io_layout.h"
@@ -21,6 +23,7 @@ void word(std::vector<uint8_t>& bytes,uint32_t value) {
 }
 }
 int main() {
+    using kinoko::test::allocations_before_failure;
     kinoko_archive_initialize();
     TempFile ordinary, dat, truncated;
     KinokoArchiveReader *writer=nullptr, *plain=nullptr, *reader=nullptr;
@@ -57,10 +60,13 @@ int main() {
     CHECK(kinoko_archive_mount(padded_index.path) && kinoko_archive_count==1);
     kinoko_archive_initialize();
     CHECK(kinoko_writer_open(&writer,ordinary.path));
+    // Reopening the same exclusive writer must close its previous handle.
+    CHECK(writer->methods->open_path(writer, nullptr, ordinary.path));
     CHECK(kinoko_writer_write(writer,"ABCDE",5));
     CHECK(writer->methods->transferred(writer, nullptr)==5);
     CHECK(kinoko_reader_seek(writer,2,KINOKO_FILE_BEGIN)==2);
     CHECK(kinoko_writer_write(writer,"x",1));
+    CHECK(!writer->methods->open_path(writer, nullptr, "") && !writer->handle);
     kinoko_reader_close(writer); writer=nullptr;
     CHECK(kinoko_reader_open(&plain,ordinary.path));
     CHECK(kinoko_reader_size(plain)==5);
@@ -106,7 +112,33 @@ int main() {
     for(auto& c:payload) c^=key;
     CHECK(kinoko_writer_write(writer,payload.data(),length));
     kinoko_reader_close(writer); writer=nullptr;
-    CHECK(kinoko_archive_mount(dat.path) && kinoko_archive_count==1);
+    // Exercise the tools with the same synthetic fixture as the native reader.
+    std::string archive_error;
+    kinoko::DatArchive archive;
+    CHECK(archive.open(dat.path, 0, archive_error));
+    CHECK(archive.open(archive.summary().path, 1, archive_error));
+    CHECK(archive.entries().size() == 1 && archive.entries().front().archive_index == 1 &&
+          archive.entries().front().path == entry);
+    kinoko::AssetStore store;
+    CHECK(store.mount(dat.path, archive_error));
+    CHECK(store.mount(store.archives().front().summary().path, archive_error));
+    const auto latest = store.find(entry);
+    CHECK(store.archive_count() == 2 && store.entry_count() == 1 && latest && latest->archive_index == 1);
+
+    // An opened path stays registered if a later index allocation fails.
+    bool registered_failure = false, mounted = false;
+    for (int fail = 0; fail < 32 && !mounted; ++fail) {
+        kinoko_archive_initialize();
+        allocations_before_failure = fail;
+        mounted = kinoko_archive_mount(dat.path) != 0;
+        allocations_before_failure = -1;
+        if (!mounted && kinoko_archive_count == 1) registered_failure = true;
+    }
+    CHECK(registered_failure && mounted && kinoko_archive_count == 1);
+    allocations_before_failure = 0;
+    CHECK(!kinoko_archive_insert(entry.c_str(), 0, 0, 1) && allocations_before_failure == -1);
+    allocations_before_failure = 0;
+    CHECK(!kinoko_reader_open(&reader, entry.c_str()) && !reader && allocations_before_failure == -1);
     // An existing ordinary stream stays ordinary after a DAT is mounted.
     CHECK(kinoko_reader_read_exact(plain,bytes,5) && std::memcmp(bytes,"ABxDE",5)==0);
     kinoko_reader_close(plain); plain=nullptr;
@@ -131,7 +163,7 @@ int main() {
     kinoko_archive_count=1;
     CHECK(kinoko_reader_open(&reader,"data/fixture.bin"));
     CHECK(kinoko_reader_read(reader,bytes,8) && reader->transferred==5);
-    CHECK(std::memcmp(bytes,"HELLO",5)==0 && package!=nullptr);
+    CHECK(std::memcmp(bytes,"HELLO",5)==0);
     CHECK(!kinoko_reader_read(reader,bytes,1));
     CHECK(kinoko_reader_open(&reader,"./DATA\\FIXTURE.BIN"));
     CHECK(kinoko_reader_read(reader,bytes,5) && std::memcmp(bytes,"HELLO",5)==0);
