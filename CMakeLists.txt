@@ -16,7 +16,8 @@ if(KINOKO_PLATFORM_ONLY)
     add_executable(kinoko_vorbis_decoder_contract tests/vorbis_decoder_contract.cpp)
     target_link_libraries(kinoko_vorbis_decoder_contract PRIVATE kinoko_vorbis_decoder kinoko_vorbisenc)
     add_test(NAME vorbis_decoder_contract COMMAND kinoko_vorbis_decoder_contract --snapshot "${CMAKE_BINARY_DIR}/vorbis-snapshot.bin")
-    add_executable(kinoko_audio_runtime_contract tests/audio_runtime_contract.cpp src/platform/audio_math.cpp)
+    add_executable(kinoko_audio_runtime_contract tests/audio_runtime_contract.cpp tests/allocation_failure.cpp
+        src/platform/audio_math.cpp)
     target_link_libraries(kinoko_audio_runtime_contract PRIVATE kinoko_audio_output kinoko_vorbis_decoder kinoko_runtime_services)
     add_test(NAME audio_runtime_contract COMMAND kinoko_audio_runtime_contract)
     return()
@@ -656,7 +657,7 @@ add_executable(kinoko_vorbis_decoder_contract tests/vorbis_decoder_contract.cpp)
 target_link_libraries(kinoko_vorbis_decoder_contract PRIVATE kinoko_vorbis_decoder kinoko_vorbisenc)
 add_test(NAME vorbis_decoder_contract COMMAND kinoko_vorbis_decoder_contract --snapshot "${CMAKE_BINARY_DIR}/vorbis-snapshot.bin")
 
-add_executable(kinoko_audio_runtime_contract tests/audio_runtime_contract.cpp)
+add_executable(kinoko_audio_runtime_contract tests/audio_runtime_contract.cpp tests/allocation_failure.cpp)
 target_include_directories(kinoko_audio_runtime_contract PRIVATE include)
 target_compile_definitions(kinoko_audio_runtime_contract PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(kinoko_audio_runtime_contract PRIVATE kinoko_audio_output kinoko_vorbis_decoder

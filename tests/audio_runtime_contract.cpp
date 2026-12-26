@@ -6,6 +6,7 @@
 #include <vector>
 #include <type_traits>
 #include "audio_output_fixture.hpp"
+#include "allocation_failure.hpp"
 
 namespace {
 std::vector<unsigned char> fixture;
@@ -18,6 +19,7 @@ int critical_section_identity{};
 } } while (0)
 
 using Buffer = AudioTestBuffer;
+using kinoko::test::allocations_before_failure;
 static_assert(!std::is_copy_constructible_v<BgmTrack>);
 static_assert(std::is_nothrow_move_constructible_v<BgmTrack>);
 static_assert(sizeof(BgmTrack::start_time) == 4);
@@ -69,7 +71,7 @@ int main() {
 
     kinoko_audio_manager_construct();
     CHECK(g_kinoko_audio_manager_initialized);
-    auto& manager = *kinoko_audio_manager_this();
+    auto& manager = g_kinoko_audio_manager_state;
     CHECK(manager.master_gain == 1 && manager.stream_gain == 1);
     std::uint32_t first = 0, second = 0;
     CHECK(kinoko_audio_handle_create(&manager.handles, &first));
@@ -272,12 +274,58 @@ int main() {
     g_kinoko_bgm_track.retirement_requested = true;
     kinoko_active_bgm_slot = first;
     manager.active.head->push_back(first);
+
+    // A failed archive must preserve the old track and the new request
+    // available to the loader for cleanup. No real decoder or device is used.
+    uint32_t queued = 0;
+    CHECK(kinoko_audio_handle_create(&manager.handles, &queued));
+    CHECK(prepare_playback_request(manager, queued, "queued", 0, true, 1.0f));
+    allocations_before_failure = 0;
+    kinoko_bgm_process_pending_locked();
+    CHECK(allocations_before_failure == -1 && manager.pending.head->empty());
+    CHECK(manager.retired.head->size() == 1 && manager.retired.head->front() == queued);
+    CHECK(g_kinoko_bgm_track.buffer.get() == &retired_buffer && fading_tracks.empty());
+    release_retired_requests_locked();
+    CHECK(!kinoko_audio_handle_lookup(&manager.handles, queued) && kinoko_active_bgm_slot == first);
+
+    // Neither moving an active request nor repeating its retirement allocates.
+    allocations_before_failure = 0;
     kinoko_bgm_service_all_locked();
+    retire_playback_request(first);
+    CHECK(allocations_before_failure == 0);
+    allocations_before_failure = -1;
     CHECK(manager.active.head->empty() && manager.retired.head->size() == 1);
     CHECK(kinoko_audio_handle_lookup(&manager.handles, first) && retired_buffer.releases == 0);
     release_retired_requests_locked();
     CHECK(!kinoko_audio_handle_lookup(&manager.handles, first));
     CHECK(manager.retired.head->empty() && retired_buffer.releases == 1 && !kinoko_active_bgm_slot);
+
+    // Failure before publication leaves no unqueued handle for a worker to find.
+    const std::string long_name(700, 'a');
+    for (const char* name : {"short", long_name.c_str()}) {
+        uint32_t failed = 0;
+        CHECK(kinoko_audio_handle_create(&manager.handles, &failed));
+        kinoko_active_bgm_slot = static_cast<int32_t>(failed);
+        allocations_before_failure = 0;
+        CHECK(!prepare_playback_request(manager, failed, name, 0, false, 1.0f));
+        CHECK(allocations_before_failure == -1 && !kinoko_active_bgm_slot);
+        CHECK(!kinoko_audio_handle_lookup(&manager.handles, failed));
+        CHECK(manager.handles.live_count == 1 && manager.handles.live_handles->front() == second);
+        CHECK(manager.active.head->empty() && manager.pending.head->empty() && manager.retired.head->empty());
+    }
+
+    // A synchronous failure must not consume an older pending request. A
+    // cancellation then transfers that pending request exactly once.
+    CHECK(prepare_playback_request(manager, second, "pending", 0, true, 1.0f));
+    uint32_t immediate = 0;
+    CHECK(kinoko_audio_handle_create(&manager.handles, &immediate));
+    CHECK(!prepare_playback_request(manager, immediate, "sync", 0, false, 1.0f));
+    CHECK(manager.pending.head->size() == 1 && manager.pending.head->front() == second);
+    CHECK(manager.retired.head->size() == 1 && manager.retired.head->front() == immediate);
+    retire_playback_request(second);
+    CHECK(manager.pending.head->empty() && manager.retired.head->back() == second);
+    release_retired_requests_locked();
+    CHECK(manager.handles.live_handles->empty() && !manager.handles.live_count);
 
     // More than 32 overlapping BGM streams must not evict an unrelated owner.
     std::array<Buffer, 34> overlapping;
