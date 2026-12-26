@@ -1,7 +1,9 @@
 #include "kinoko/squirrel_native_calls.h"
+#include "kinoko/audio_runtime.h"
 #include "kinoko/act_types.h"
 #include "squirrel_bridge_test_support.hpp"
 #include <climits>
+#include <type_traits>
 
 extern "C" {
 char kinoko_sqrat_trace_enabled = 0;
@@ -63,7 +65,11 @@ int32_t __cdecl one_name(const char* text, KinokoOwnedObjectWords environment) {
 }
 int32_t __cdecl constant() { ++native_calls; return -971; }
 void __cdecl optional_name(const char* name) { require(std::string(name) == "optional", "optional string"); ++native_calls; }
-void __cdecl optional_two(int32_t a, int32_t b) { require(a == -5 && b == 13, "optional two integer order"); ++native_calls; }
+int32_t __cdecl optional_two(int32_t a, int32_t b) {
+    require(a == -5 && b == 13, "optional two integer order");
+    ++native_calls;
+    return 17;
+}
 int32_t __cdecl bool_name(const char* text) {
     require(std::string(text) == "loaded", "single string callback value");
     ++native_calls; return 0x100;
@@ -74,14 +80,19 @@ int32_t __cdecl string_object(const char* text, ObjectStorage object) {
     require(sq_release(active_vm, &object.value) == SQTrue, "string/object callee consumes external handle");
     ++consumed; return 1;
 }
-void __cdecl play_four(const char* text, int32_t a, int32_t b, int32_t truth) {
+int32_t __cdecl play_four(const char* text, int32_t a, int32_t b, int32_t truth) {
     require(std::string(text) == "bgm" && a == 2 && b == 3 && truth == 1, "four argument callback");
     ++native_calls;
+    return 31;
 }
-void __cdecl play_five(const char* text, int32_t a, int32_t b, int32_t c, int32_t truth) {
+int32_t __cdecl play_five(const char* text, int32_t a, int32_t b, int32_t c, int32_t truth) {
     require(std::string(text) == "se" && a == 4 && b == 5 && c == 6 && truth == 0, "five argument callback");
     ++native_calls;
+    return 47;
 }
+static_assert(std::is_same_v<decltype(&optional_two), decltype(&kinoko_audio_fade_bgm)>);
+static_assert(std::is_same_v<decltype(&play_four), decltype(&kinoko_audio_play_bgm)>);
+static_assert(std::is_same_v<decltype(&play_five), decltype(&kinoko_audio_play_bgm_margin)>);
 int32_t __cdecl integer_callback(int32_t value) { require(value == -44, "integer callback"); ++native_calls; return 0; }
 int32_t __cdecl float_callback(float a, float b) { require(a == 1.5f && b == -2.25f, "float callback"); ++native_calls; return 0; }
 

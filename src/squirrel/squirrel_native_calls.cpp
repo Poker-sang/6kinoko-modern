@@ -1,4 +1,5 @@
 #include "kinoko/squirrel_native_calls.h"
+#include "kinoko/audio_runtime.h"
 #include "kinoko/squirrel_host_object.hpp"
 #include "kinoko/squirrel_host_compat.h"
 #include "kinoko/squirrel_source_runtime.h"
@@ -209,7 +210,7 @@ extern "C" int32_t kinoko_native_two_integer_callback_entry(void* callback, SQVM
     SQInteger first=0,second=0;
     if (SQ_FAILED(sq_getinteger(vm,index+1,&second)) || SQ_FAILED(sq_getinteger(vm,index,&first)))
         return error(vm,conversion_error);
-    if (callback) reinterpret_cast<void (__cdecl *)(int32_t,int32_t)>(callback)(first,second);
+    if (callback) reinterpret_cast<decltype(&kinoko_audio_fade_bgm)>(callback)(first, second);
     return 0;
 }
 extern "C" int32_t kinoko_native_string_pair_callback_entry(void* callback, SQVM* vm, int32_t index) {
@@ -327,12 +328,10 @@ int32_t kinoko_native_string_integer_truth(void* callback, HSQUIRRELVM vm, int32
         return error(vm, conversion_error);
     if (callback) {
         if (three_integers) {
-            using Callback = void (__cdecl *)(const SQChar *, int32_t, int32_t, int32_t, int32_t);
-            reinterpret_cast<Callback>(callback)(
+            reinterpret_cast<decltype(&kinoko_audio_play_bgm_margin)>(callback)(
                 name, values[0], values[1], values[2], truth);
         } else {
-            using Callback = void (__cdecl *)(const SQChar *, int32_t, int32_t, int32_t);
-            reinterpret_cast<Callback>(callback)(
+            reinterpret_cast<decltype(&kinoko_audio_play_bgm)>(callback)(
                 name, values[0], values[1], truth);
         }
     }
