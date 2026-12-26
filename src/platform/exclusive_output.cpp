@@ -12,8 +12,8 @@ namespace {
 std::FILE* create_file(const std::filesystem::path& path, bool binary) {
 #if defined(_WIN32)
     // The CRT's "x" mode can follow a dangling symlink and create its target.
-    // Claim the directory entry itself, allowing the editor to read live output.
-    const auto handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+    // Claim the directory entry itself while retaining the CRT's file sharing.
+    const auto handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                     CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return nullptr;
     const int fd = _open_osfhandle(reinterpret_cast<std::intptr_t>(handle),
