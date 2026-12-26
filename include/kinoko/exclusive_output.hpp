@@ -31,19 +31,7 @@ public:
     explicit ExclusiveOutput(const std::filesystem::path& path, openmode mode = out) : ExclusiveOutput() {
         open(path, mode);
     }
-    void open(const std::filesystem::path& path, openmode mode = out) {
-        if (is_open()) {
-            setstate(failbit);
-            return;
-        }
-#if defined(_WIN32)
-        // Preserve the native Windows filename, including Unicode session directories.
-        buffer_.file = _wfopen(path.c_str(), (mode & binary) ? L"wbx" : L"wx");
-#else
-        buffer_.file = std::fopen(path.c_str(), (mode & binary) ? "wbx" : "wx");
-#endif
-        clear(is_open() ? goodbit : failbit);
-    }
+    void open(const std::filesystem::path& path, openmode mode = out);
     bool is_open() const noexcept { return buffer_.file != nullptr; }
     void close() {
         auto* file = std::exchange(buffer_.file, nullptr);

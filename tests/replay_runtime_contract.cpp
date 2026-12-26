@@ -222,6 +222,16 @@ int main() {
             CHECK(parse(arguments("--record", dangling, aliases / "dangling.log")));
             CHECK(!kinoko_replay_start() && !kinoko_replay_finish(false));
             CHECK(fs::is_symlink(dangling) && !fs::exists(missing));
+
+            const auto scratch = aliases / "linked-scratch";
+            fs::create_directory(scratch);
+            fs::create_symlink(missing, scratch / "capabilities.tmp");
+            auto args = arguments("--replay", recording, log);
+            args.insert(args.end(), {"--tas-dir", scratch.u8string(), "--tas-output", branch.u8string()});
+            CHECK(parse(args));
+            CHECK(!kinoko_replay_start() && !kinoko_replay_finish(false));
+            CHECK(fs::is_symlink(scratch / "capabilities.tmp") && !fs::exists(missing));
+            CHECK(!fs::exists(scratch / "capabilities.txt") && !fs::exists(branch));
         }
 
         // A diagnostic path is resolved after startup changes the working directory.

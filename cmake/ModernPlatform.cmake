@@ -302,7 +302,8 @@ target_include_directories(kinoko_file_reader_compile PRIVATE include)
 target_compile_features(kinoko_file_reader_compile PRIVATE cxx_std_17)
 
 find_package(Threads REQUIRED)
-add_library(kinoko_runtime_services STATIC src/platform/runtime_sync.cpp src/platform/runtime_clock.cpp src/platform/runtime_paths.cpp src/platform/tas_bridge.cpp)
+add_library(kinoko_runtime_services STATIC src/platform/runtime_sync.cpp src/platform/runtime_clock.cpp
+    src/platform/runtime_paths.cpp src/platform/exclusive_output.cpp src/platform/tas_bridge.cpp)
 target_include_directories(kinoko_runtime_services PUBLIC include)
 target_link_libraries(kinoko_runtime_services PUBLIC SDL3::SDL3-static Threads::Threads kinoko_audio_output)
 if(WIN32)
