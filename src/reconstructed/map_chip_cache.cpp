@@ -136,7 +136,11 @@ int32_t refresh_chip_sprite(KinokoActLayout *layout,const ChipDefinition *source
         }
         map.set(&LayoutRecord::chip_sprite_count,static_cast<int32_t>(count(sprites.load())));
     }
-    auto &cached=sprites.get(&ChipSpriteBuffer::begin)[index];
+    // Duplicate IDs can leave more definitions than slots in a sprite
+    // buffer sized to the highest ID.
+    const auto cache = sprites.load();
+    if (static_cast<uint32_t>(index) >= count(cache)) return kinoko::graphics::error_failure;
+    auto& cached = cache.begin[index];
     if(std::memcmp(&chip,&cached.definition,sizeof(chip))) cached.valid=0;
     if(cached.valid) return kinoko::graphics::ok;
     cached.definition=chip;

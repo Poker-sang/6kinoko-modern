@@ -4,6 +4,7 @@
 #include "kinoko/map_render.h"
 #include "kinoko/act_runtime.h"
 #include "kinoko/graphics_device.h"
+#include "kinoko/graphics_types.hpp"
 #include "kinoko/quad_render.h"
 #include "kinoko/texture_store.h"
 #include "kinoko/native_buffer.h"
@@ -139,5 +140,20 @@ int main() {
     kinoko_clear_map_layout(layout);
     CHECK(!map.chip_sprites.begin && !map.chip_definitions.begin && !map.changed_chips.begin && !map.chip_indices.begin);
     CHECK(resource.data.get()==&data && textures[0].handle==1); // cache never owns MCD/textures
+
+    // Two definitions for ID zero produce index 1 but only one sprite slot.
+    kinoko_mcd_chip duplicates[] = {chips[2], chips[2]};
+    data.chips = duplicates;
+    data.chip_count = 2;
+    LayoutRecord repeated{};
+    repeated.maximum_chip_id = -1;
+    repeated.cached_chip_resource = reinterpret_cast<KinokoActResource*>(&resource);
+    auto* repeated_layout = reinterpret_cast<KinokoActLayout*>(&repeated);
+    rebuild_chip_index(repeated_layout);
+    CHECK(repeated.chip_indices.begin[0] == 1);
+    CHECK(refresh_chip_sprite(repeated_layout, definition(duplicates[0])) == kinoko::graphics::error_failure);
+    CHECK(repeated.chip_sprite_count == 1 && !repeated.chip_sprites.begin[0].valid);
+    CHECK(!find_chip_sprite(repeated_layout, definition(duplicates[1])));
+    kinoko_clear_map_layout(repeated_layout);
     return 0;
 }
