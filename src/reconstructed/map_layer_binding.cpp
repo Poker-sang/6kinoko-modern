@@ -35,7 +35,7 @@ extern "C" int32_t __fastcall kinoko_method_map_set_layer(
         map.set(&LayoutRecord::chip_references, chip_range);
         if (!map.get(&LayoutRecord::cached_chip_resource)) return 0;
         const auto placements = map.get(&LayoutRecord::placements);
-        const auto count = checked_placement_count(placements);
+        const auto count = checked_buffer_count(placements);
         if (!count || *count > 0x10000) return fail;
         const auto data = kinoko::act::chip_resource(resource).data.get();
         if (!data && *count) return fail;
@@ -43,11 +43,9 @@ extern "C" int32_t __fastcall kinoko_method_map_set_layer(
         std::vector<kinoko_mcd_texture*> texture_refs;
         // 434380 clears only the chip-reference vector; texture refs append.
         const auto textures = map.get(&LayoutRecord::texture_references);
-        auto begin = reinterpret_cast<uintptr_t>(textures.begin), end = reinterpret_cast<uintptr_t>(textures.end);
-        const auto texture_pointer_bytes = sizeof(*textures.begin);
-        if (end < begin || (end-begin)%texture_pointer_bytes ||
-            (end-begin)/texture_pointer_bytes > 0x10000 || (!begin && end)) return fail;
-        if (end != begin) texture_refs.assign(textures.begin, textures.end);
+        const auto texture_count = checked_buffer_count(textures);
+        if (!texture_count || *texture_count > 0x10000) return fail;
+        if (*texture_count) texture_refs.assign(textures.begin, textures.end);
         chip_refs.reserve(*count);
         texture_refs.reserve(texture_refs.size() + *count);
         for (int32_t i = 0; i < *count; ++i) {

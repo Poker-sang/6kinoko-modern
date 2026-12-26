@@ -14,6 +14,7 @@
 
 #include "kinoko/graphics_api.hpp"
 #include <algorithm>
+#include <exception>
 #include <vector>
 #include <cstring>
 
@@ -45,12 +46,18 @@ extern "C" int32_t kinoko_map_update_visible(KinokoActLayout *layout,
     flush_changed_chips(layout);
     std::vector<VisibleChip> visible;
     auto cache=map.get(&LayoutRecord::render_scan_cache);
-    if (!query_visible(layout,&cache,left,top,right,bottom,
-        [&](kinoko_mcd_chip *chip, Placement *record, int32_t index) {
-            visible.push_back({chip,record,index}); return true;
-        })) return kinoko::graphics::error_failure;
-    map.set(&LayoutRecord::render_scan_cache,cache);
+    // The render layer still calls Draw when Update fails.
     map.set(&LayoutRecord::render_count,int32_t{0});
+    try {
+        if (!query_visible(layout, &cache, left, top, right, bottom,
+            [&](kinoko_mcd_chip* chip, Placement* record, int32_t index) {
+                visible.push_back({chip, record, index});
+                return true;
+            })) return kinoko::graphics::error_failure;
+    } catch (const std::exception&) {
+        return kinoko::graphics::error_failure;
+    }
+    map.set(&LayoutRecord::render_scan_cache,cache);
     if (visible.empty()) return 0;
     if (visible.size() > INT32_MAX/sizeof(QuadRecord)) return kinoko::graphics::error_failure;
     auto buffer=map.view(&LayoutRecord::render_quads);
@@ -58,6 +65,8 @@ extern "C" int32_t kinoko_map_update_visible(KinokoActLayout *layout,
     const auto origin=world_position(layer);
     const float scale=map.get(&LayoutRecord::scale);
     auto *output=buffer.get(&QuadBuffer::begin);
+    const auto references = map.get(&LayoutRecord::texture_references);
+    const auto reference_count = checked_buffer_count(references).value_or(0);
     for (size_t i=0;i<visible.size();++i) {
         const QuadView quad(output+i);
         quad.clear(); // invisible/missing textures keep their ordered slot
@@ -71,9 +80,10 @@ extern "C" int32_t kinoko_map_update_visible(KinokoActLayout *layout,
             std::memcpy(output+i,cached,sizeof(QuadRecord));
             quad.set(&QuadRecord::vtable,identity);
         } else {
-            const auto references=map.get(&LayoutRecord::texture_references);
-            auto *texture=references.begin!=references.end ? references.begin[visible[i].index] :
-                kinoko_mcd_find_texture(data,chip.texture_id);
+            // Appended placements may lack a binding. A bound null is intentional.
+            const auto index = visible[i].index;
+            auto* texture = index < reference_count ? references.begin[index] :
+                kinoko_mcd_find_texture(data, chip.texture_id);
             if (!texture || !initialize_chip_quad(output+i,texture->handle,definition)) continue;
         }
         // 434DC7/434DDA store integer subtraction + world origin before translation.

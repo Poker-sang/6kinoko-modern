@@ -17,8 +17,7 @@ using kinoko::native::RecordView;
 using render::QuadRecord;
 using render::QuadView;
 template<class Span> uint32_t count(const Span &span) {
-    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(span.end)-
-        reinterpret_cast<uintptr_t>(span.begin))/sizeof(*span.begin);
+    return static_cast<uint32_t>(checked_buffer_count(span).value_or(0));
 }
 template<class Span> void replace(RecordView<Span> view,const void *data,size_t bytes) {
     if(bytes>INT32_MAX) throw std::bad_alloc();
@@ -178,11 +177,13 @@ bool set_chip_rectangle(KinokoActLayout *layout,int32_t id,int16_t x,int16_t y,i
     const auto definitions=map.get(&LayoutRecord::chip_definitions);
     // 43605F compares ID against DEFINITION COUNT (not maximum ID). Preserve
     // mutation-before-failure and the original index-zero exclusion.
-    if(id<0 || static_cast<uint32_t>(id)>=count(definitions)) return false;
+    const auto definition_count = count(definitions);
+    if(id<0 || static_cast<uint32_t>(id)>=definition_count) return false;
     const auto indices=map.get(&LayoutRecord::chip_indices);
     if(static_cast<uint32_t>(id)>=count(indices)) return false; // malformed-layout guard
     const auto index=indices.begin[id];
-    if(index<=0 || static_cast<uint32_t>(index)>=data->chip_count) return false;
+    if(index<=0 || static_cast<uint32_t>(index)>=data->chip_count ||
+        static_cast<uint32_t>(index)>=definition_count) return false;
     definitions.begin[index]=chip.load();
     auto pending=map.view(&LayoutRecord::changed_chips);
     const auto size=count(pending.load());

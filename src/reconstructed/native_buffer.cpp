@@ -29,7 +29,7 @@ extern "C" int32_t kinoko_native_buffer_resize(void* slot,uint32_t bytes) {
         return 1;
     } catch(...) {return 0;}
 }
-extern "C" void kinoko_native_buffer_replace(void* slot,const void* data,uint32_t bytes) {
+extern "C" void kinoko_native_buffer_replace(void* slot,const void* data,uint32_t bytes) noexcept(false) {
     check(bytes);
     auto value=std::make_unique<Buffer>(bytes/4);
     if(bytes) std::memcpy(value->data(),data,bytes);

@@ -8,6 +8,7 @@
 #include "kinoko/quad_render.h"
 #include "kinoko/texture_store.h"
 #include "kinoko/native_buffer.h"
+#include "allocation_failure.hpp"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -107,6 +108,10 @@ int main() {
     CHECK(map.render_quads.begin[0].positions[0].x==26 && map.render_quads.begin[0].positions[0].y==48);
     CHECK(map.render_quads.begin[0].vertices[0].color==0x7fffffffu);
     CHECK(map.chip_sprites.begin[1].quad.positions[0].x==0 && map.chip_sprites.begin[1].quad.vertices[0].color==0xffffffffu);
+    kinoko::test::allocations_before_failure = 0;
+    CHECK(kinoko_map_update_visible(layout,0,0,100,100) == kinoko::graphics::error_failure);
+    CHECK(kinoko::test::allocations_before_failure == -1 && map.render_count == 0);
+    CHECK(kinoko_map_update_visible(layout,0,0,100,100) == 0 && map.render_count == 1);
     CHECK(set_chip_rectangle(layout,1,32,0,32,16));
     CHECK(!kinoko_clone_map_layout(nullptr, nullptr));
     // Fail on the last buffer after earlier clone allocations have succeeded.
@@ -154,6 +159,19 @@ int main() {
     CHECK(refresh_chip_sprite(repeated_layout, definition(duplicates[0])) == kinoko::graphics::error_failure);
     CHECK(repeated.chip_sprite_count == 1 && !repeated.chip_sprites.begin[0].valid);
     CHECK(!find_chip_sprite(repeated_layout, definition(duplicates[1])));
+    repeated.owning_layer = reinterpret_cast<KinokoActLayer*>(&layer);
+    placement.chip_id = 0;
+    Placement pair[] = {placement, placement};
+    kinoko_native_buffer_replace(&repeated.placements, pair, sizeof(pair));
+    kinoko_mcd_texture* missing = nullptr;
+    kinoko_native_buffer_replace(&repeated.texture_references, &missing, sizeof(missing));
+    CHECK(kinoko_map_update_visible(repeated_layout,0,0,100,100) == 0 && repeated.render_count == 2);
+    CHECK(repeated.render_quads.begin[0].texture == 0);
+    CHECK(repeated.render_quads.begin[1].texture == textures[0].handle);
+
+    repeated.chip_definitions.end = repeated.chip_definitions.begin + 1;
+    CHECK(!set_chip_rectangle(repeated_layout,0,17,0,8,8));
+    CHECK(ChipView(duplicates[0].bytes).get(&ChipDefinition::source_left) == 17 && !repeated.changed_chips.begin);
     kinoko_clear_map_layout(repeated_layout);
     return 0;
 }

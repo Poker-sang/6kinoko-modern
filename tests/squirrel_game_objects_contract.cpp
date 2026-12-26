@@ -4,7 +4,9 @@
 #include "kinoko/act_resource_records.hpp"
 #include "kinoko/act_runtime.h"
 #include "kinoko/act_texture_resource.hpp"
+#include "kinoko/graphics_types.hpp"
 #include "kinoko/map_layout_records.hpp"
+#include "kinoko/map_render.h"
 #include "kinoko/script_callbacks.h"
 #include "kinoko/script_file.h"
 #include "kinoko/squirrel_game_objects.h"
@@ -128,13 +130,16 @@ void chip_views(HSQUIRRELVM vm) {
     sq_newclosure(vm, reload_on_lookup, 1);
     require(SQ_SUCCEEDED(sq_newslot(vm, -3, SQFalse)), "install chip class lookup");
     require(SQ_SUCCEEDED(sq_setdelegate(vm, -2)), "delegate chip class lookup");
-    const auto query = [vm](SQFUNCTION method, void* owner, SQInteger key) -> void* {
-        Top restore(vm);
+    const auto push_method = [vm](SQFUNCTION method, void* owner) {
         sq_newclosure(vm, method, 0);
         require(SQ_SUCCEEDED(sq_newclass(vm, SQFalse)) && SQ_SUCCEEDED(sq_createinstance(vm, -1)),
                 "make chip query receiver");
         sq_remove(vm, -2);
         require(SQ_SUCCEEDED(sq_setinstanceup(vm, -1, owner)), "bind chip query receiver");
+    };
+    const auto query = [&](SQFUNCTION method, void* owner, SQInteger key) -> void* {
+        Top restore(vm);
+        push_method(method, owner);
         sq_pushinteger(vm, key);
         require(SQ_SUCCEEDED(kinoko_sq_call(vm, 2, SQTrue, SQFalse)), "call chip query");
         if (sq_gettype(vm, -1) == OT_NULL) return nullptr;
@@ -164,6 +169,18 @@ void chip_views(HSQUIRRELVM vm) {
     lookup.next_data = std::make_shared<kinoko_mcd_data>(kinoko_mcd_data{2, reloaded});
     require(query(kinoko_resource_get_chip_info, &lookup.resource, 7) == reloaded[1].bytes,
             "unchanged chip index still uses the new storage");
+    const auto arrange = [&] {
+        Top restore(vm);
+        push_method(kinoko_map_prearrangement, &lookup.layout);
+        require(SQ_SUCCEEDED(kinoko_sq_call(vm, 1, SQTrue, SQFalse)), "call PreArrangement");
+        return get_integer(vm);
+    };
+    lookup.layout.cached_chip_resource = reinterpret_cast<KinokoActResource*>(&lookup.resource);
+    lookup.layout.maximum_chip_id = 0;
+    require(arrange() == kinoko::graphics::error_failure, "chip ID beyond the index returns failure to the VM");
+    lookup.layout.maximum_chip_id = -1;
+    require(arrange() == 0 && lookup.layout.maximum_chip_id == 7, "retry rebuilds the index");
+    kinoko_clear_map_layout(reinterpret_cast<KinokoActLayout*>(&lookup.layout));
     lookup.next_data.reset();
     require(!query(kinoko_resource_get_chip_info, &lookup.resource, 7), "unloaded chip returns null");
     sq_pushnull(vm);

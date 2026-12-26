@@ -63,6 +63,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <exception>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -1197,13 +1198,16 @@ intptr_t kinoko_map_get_chip_id(SQVM* vm) {
 
 intptr_t kinoko_map_prearrangement(SQVM* vm) {
     auto* layout = native_instance_argument<KinokoActLayout>(vm, nullptr);
-    struct kinoko_mcd_data *data = kinoko_map_cached_chip_data(layout);
-    if (layout == 0 || data == nullptr) {
-        sq_pushinteger(vm, (int32_t)kinoko::graphics::error_failure);
-        return 1;
+    auto result = layout && kinoko_map_cached_chip_data(layout) ?
+        kinoko::graphics::ok : kinoko::graphics::error_failure;
+    if (result == kinoko::graphics::ok) {
+        try {
+            kinoko::map::prepare_placements(layout);
+        } catch (const std::exception&) {
+            result = kinoko::graphics::error_failure;
+        }
     }
-    kinoko::map::prepare_placements(layout);
-    sq_pushinteger(vm, 0);
+    sq_pushinteger(vm, result);
     return 1;
 }
 

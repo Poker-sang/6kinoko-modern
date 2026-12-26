@@ -828,6 +828,7 @@ foreach(contract IN ITEMS squirrel_native_calls squirrel_game_objects)
     add_test(NAME ${contract}_contract COMMAND kinoko_${contract}_contract)
     set_tests_properties(${contract}_contract PROPERTIES TIMEOUT 60)
 endforeach()
+target_link_libraries(kinoko_squirrel_game_objects_contract PRIVATE kinoko_native_methods)
 
 add_executable(kinoko_act_callback_ownership_contract tests/act_callback_ownership_contract.cpp
     src/reconstructed/act_layer_clone.cpp src/reconstructed/act_array.cpp src/reconstructed/act_list.cpp)
@@ -858,7 +859,7 @@ add_executable(kinoko_camera_contract tests/camera_contract.cpp
 target_include_directories(kinoko_camera_contract PRIVATE include)
 add_test(NAME camera_contract COMMAND kinoko_camera_contract)
 
-add_executable(kinoko_map_chip_cache_contract tests/map_chip_cache_contract.cpp
+add_executable(kinoko_map_chip_cache_contract tests/map_chip_cache_contract.cpp tests/allocation_failure.cpp
     src/reconstructed/map_chip_cache.cpp src/reconstructed/act_map.cpp
     src/reconstructed/map_layout_lifetime.cpp src/reconstructed/native_buffer.cpp)
 target_include_directories(kinoko_map_chip_cache_contract PRIVATE include)
