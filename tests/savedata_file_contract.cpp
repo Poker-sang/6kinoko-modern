@@ -272,6 +272,25 @@ void check_serialization_guards(HSQUIRRELVM vm,Files& files) {
     rejected_save("scalar_string","string root save fails");
     rejected_save("scalar_null","null root save fails");
 
+    // A null-filled array has a small wire representation at either length.
+    evaluate(vm, R"sq(
+        sparse <- { slots=array(1048577) };
+        sparse_loaded <- {};
+    )sq");
+    rejected_save("sparse", "oversized nested array must not replace a readable save");
+    evaluate(vm, R"sq(
+        sparse.slots.pop();
+        sparse.slots[1048575]=-73;
+    )sq");
+    require(file_call(vm, saved, "sparse", true), "save nested array at the limit");
+    require(file_call(vm, saved, "sparse_loaded", false), "load nested array at the limit");
+    evaluate(vm, R"sq(
+        assert(sparse_loaded.slots.len()==1048576 && sparse_loaded.slots[0]==null);
+        assert(sparse_loaded.slots[1048575]==-73);
+        sparse=null;
+        sparse_loaded=null;
+    )sq");
+
     // A valid compressed tree built independently of the writer reaches the
     // reader's own depth guard, well below the file buffer's byte limit.
     encoded_fixture(too_deep,nested_table_wire(257));
@@ -371,6 +390,13 @@ int main() {
         raw.push_back('x');
         encoded_fixture(bad, raw);
         require(!file_call(vm, bad, "blank", false), "reject maximum-length string with a short payload");
+        raw.clear();
+        field(raw, OT_ARRAY, "slots");
+        word(raw, 1048577);
+        word(raw, OT_NULL); // End array.
+        word(raw, OT_NULL); // End table.
+        encoded_fixture(bad, raw);
+        require(!file_call(vm, bad, "blank", false), "reject a complete oversized sparse array on input");
         const auto isolated=retained_fixture("save-directory")/std::filesystem::u8path(u8"独立 saves");
         std::string argument=isolated.u8string(), option="--save-dir", program="contract", error;
         char* args[]={program.data(),option.data(),argument.data()};

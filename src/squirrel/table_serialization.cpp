@@ -24,6 +24,7 @@ extern "C" void kinoko_trace_i32(const char *, int32_t);
 namespace kinoko::savedata {
 namespace {
 constexpr uint32_t kMaximumString = 0x1000000u;
+constexpr uint32_t kMaximumArrayLength = 0x100000u;
 constexpr uint32_t kFileBufferSize = 0x20000u;
 // The wire format is a tree. Bound native recursion independently of its byte
 // budget; compact containers can otherwise exhaust the C++ and VM stacks.
@@ -147,7 +148,7 @@ bool read_table(TableStream& stream, Object& parent, unsigned nesting = 1) {
             break;
         case OT_ARRAY: {
             uint32_t count = 0;
-            if (!stream.read(count) || count > 0x100000u ||
+            if (!stream.read(count) || count > kMaximumArrayLength ||
                 !kinoko_sqplus_object_new_array(value.raw(), static_cast<int32_t>(count))) return false;
             break;
         }
@@ -216,7 +217,10 @@ bool write_table(TableStream& stream, Object& input, const ContainerPath* ancest
             break;
         case OT_ARRAY: {
             const auto count = kinoko_sqplus_object_size(value.raw());
-            if (count < 0 || !stream.write(count)) return false;
+            // Null elements are omitted. A sparse array can fit in the byte
+            // budget even when the reader would reject its declared length.
+            if (count < 0 || static_cast<uint32_t>(count) > kMaximumArrayLength ||
+                !stream.write(count)) return false;
             [[fallthrough]];
         }
         case OT_TABLE:
