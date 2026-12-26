@@ -135,7 +135,12 @@ int main() {
     CHECK(map.chip_sprites.begin[1].valid && map.changed_chips.begin[0]==definition(chips[3]));
     flush_changed_chips(layout);
     auto *previous=map.chip_sprites.begin;
-    prepare_placements(layout); // rebuild keeps sprite storage and content comparison
+    map.maximum_chip_id = 0;
+    CHECK(!prepare_placements(layout)); // An out-of-range ID cannot cross a host entry as an exception.
+    map.maximum_chip_id = -1;
+    kinoko::test::allocations_before_failure = 0;
+    CHECK(!prepare_placements(layout) && kinoko::test::allocations_before_failure == -1);
+    CHECK(prepare_placements(layout) && map.maximum_chip_id == 9);
     CHECK(map.chip_sprites.begin==previous && map.chip_definitions.begin[1].source_left==32);
     CHECK(map.max_chip_width==32 && map.max_chip_height==16);
     CHECK(map.chip_right==42 && map.chip_bottom==36);

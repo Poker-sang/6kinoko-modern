@@ -338,7 +338,7 @@ extern "C" int32_t __fastcall kinoko_method_write_map_layout(
     KinokoActLayout* layout, void*, KinokoArchiveReader* writer) {
     if (!layout || !writer) return 0;
     try {
-        kinoko::map::prepare_placements(layout);
+        if (!kinoko::map::prepare_placements(layout)) return 0;
         if (!write(layout, writer, map_schema)) return 0;
         auto count = record_count(layout);
         uint32_t size = 12;

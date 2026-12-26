@@ -50,9 +50,10 @@ void rebuild_chip_index(KinokoActLayout *layout) {
     // Neither pending changes nor existing sprite entries are cleared by 435B20.
     // Their full 48-byte snapshots are checked before every reuse.
 }
-void prepare_placements(KinokoActLayout *layout) {
+bool prepare_placements(KinokoActLayout *layout) noexcept try {
     auto *data=kinoko_map_cached_chip_data(layout);
-    if(!data) return;
+    // Serialization accepts unbound layouts. PreArrangement checks the binding first.
+    if(!data) return true;
     const LayoutView map(layout);
     auto refs=map.get(&LayoutRecord::chip_references);refs.end=refs.begin;map.set(&LayoutRecord::chip_references,refs);
     auto textures=map.get(&LayoutRecord::texture_references);textures.end=textures.begin;map.set(&LayoutRecord::texture_references,textures);
@@ -82,6 +83,9 @@ void prepare_placements(KinokoActLayout *layout) {
     map.set(&LayoutRecord::max_chip_width,max_width);map.set(&LayoutRecord::max_chip_height,max_height);
     map.set(&LayoutRecord::chip_left,left);map.set(&LayoutRecord::chip_top,top);
     map.set(&LayoutRecord::chip_right,right);map.set(&LayoutRecord::chip_bottom,bottom);
+    return true;
+} catch (...) {
+    return false;
 }
 // 404EE0 + the caller's base-to-current position copy. No texture ownership.
 bool initialize_chip_quad(QuadRecord *storage,int32_t handle,const ChipDefinition *source) {

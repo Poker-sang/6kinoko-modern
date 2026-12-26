@@ -828,7 +828,6 @@ foreach(contract IN ITEMS squirrel_native_calls squirrel_game_objects)
     add_test(NAME ${contract}_contract COMMAND kinoko_${contract}_contract)
     set_tests_properties(${contract}_contract PROPERTIES TIMEOUT 60)
 endforeach()
-target_link_libraries(kinoko_squirrel_game_objects_contract PRIVATE kinoko_native_methods)
 
 add_executable(kinoko_act_callback_ownership_contract tests/act_callback_ownership_contract.cpp
     src/reconstructed/act_layer_clone.cpp src/reconstructed/act_array.cpp src/reconstructed/act_list.cpp)
