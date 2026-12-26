@@ -1,4 +1,5 @@
 #include "kinoko/tas_bridge.hpp"
+#include "kinoko/exclusive_output.hpp"
 #include "kinoko/tas_edit_plan.hpp"
 #include "kinoko/replay.hpp"
 #include "kinoko/runtime_options.hpp"
@@ -67,21 +68,25 @@ uint64_t last_input=0;uint32_t mask=0;
 EditPlan edits;
 void (*flush_handler)()=nullptr;
 const auto& directory(){return runtime::options().tas_dir;}
-bool close_and_replace(std::ofstream& out, const std::filesystem::path& temporary,
+bool close_and_replace(io::ExclusiveOutput& out, const std::filesystem::path& temporary,
                        const std::filesystem::path& destination) {
+    // A stale or concurrently owned temporary must be left untouched.
+    if (!out.is_open()) return false;
     // A buffered write can first report failure on close. Keep the last complete file.
     out.close();
-    if (!out) return false;
     std::error_code ec;
-    for (unsigned attempt = 0;; ++attempt) {
+    for (unsigned attempt = 0; out; ++attempt) {
         std::filesystem::rename(temporary, destination, ec);
         if (!ec) return true;
         // A Windows reader can briefly block replacement. Retry the rename
         // without rewriting the frame or flushing the recording again.
         if (attempt >= 15 || (ec != std::errc::permission_denied &&
-                              ec != std::errc::device_or_resource_busy)) return false;
+                              ec != std::errc::device_or_resource_busy)) break;
         SDL_Delay(2);
     }
+    // Release our scratch name for a later progress or preview update.
+    std::filesystem::remove(temporary, ec);
+    return false;
 }
 bool publish(uint64_t frames, uint64_t total, std::string_view phase) {
     const bool acknowledged = sequence == published.sequence;
@@ -93,7 +98,7 @@ bool publish(uint64_t frames, uint64_t total, std::string_view phase) {
     const bool progress = acknowledged && (phase == "playing" || phase == "live");
     if (progress && now - published.time_ns < 16000000) return true;
     const auto path = directory() / "state.tmp";
-    std::ofstream out(path);
+    io::ExclusiveOutput out(path);
     out << "KTAS1 " << sequence << ' ' << frames << ' ' << total << ' ' << phase << '\n';
     if (!close_and_replace(out, path, directory() / "state.txt")) return progress;
     published = {sequence, frames, total, now, phase};
@@ -121,7 +126,7 @@ void pump_window(SDL_Window* window) {
         // recording mode locally. Unique files retain clicks while it is busy.
         const auto id=++shortcut_sequence;
         const auto temporary = directory() / "shortcut.tmp";
-        std::ofstream out(temporary);
+        io::ExclusiveOutput out(temporary);
         out << "KTASKEY1 " << id << " toggle-recording\n";
         close_and_replace(out, temporary, directory() / ("shortcut-" + std::to_string(id) + ".txt"));
     }
@@ -146,7 +151,7 @@ void start(){
     const auto plan=directory()/"edit.bin";
     if(std::filesystem::exists(plan)){std::ifstream in(plan,std::ios::binary);edits.read(in);}
     const auto temporary = directory() / "capabilities.tmp";
-    std::ofstream capabilities(temporary);
+    io::ExclusiveOutput capabilities(temporary);
     capabilities << "KTAS1 edits-v1 edits-v2 pacing-v1 pacing-075-v1 seek-fast-v1 snapshot-v1 focus-v1 shortcuts-v1\n";
     if (!close_and_replace(capabilities, temporary, directory() / "capabilities.txt"))
         throw std::runtime_error("Cannot publish TAS capabilities");
@@ -267,7 +272,7 @@ void failure(const std::string& message) {
     shutdown();
     if (!enabled()) return;
     const auto temporary = directory() / "error.tmp";
-    std::ofstream out(temporary);
+    io::ExclusiveOutput out(temporary);
     out << message;
     // Either file can be the reason we are here. Try both independently.
     close_and_replace(out, temporary, directory() / "error.txt");
@@ -281,7 +286,7 @@ void finish() {
 void image(uint64_t frames,uint32_t width,uint32_t height,const void* rgba) {
     if (!enabled() || !rgba || !width || !height || width > 4096 || height > 4096) return;
     const auto path = directory() / "image.tmp";
-    std::ofstream out(path, std::ios::binary);
+    io::ExclusiveOutput out(path, std::ios::binary);
     out.write("KTASIMG1", 8);
     auto number = [&](uint64_t n, int size) {
         for (int i = 0; i < size; ++i) out.put(char(n >> (8 * i)));

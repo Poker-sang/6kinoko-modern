@@ -1,4 +1,5 @@
 #include "kinoko/replay_runtime.hpp"
+#include "kinoko/exclusive_output.hpp"
 #include "kinoko/tas_bridge.hpp"
 #include "kinoko/replay.hpp"
 #include <future>
@@ -106,6 +107,22 @@ int main() {
     }
     CHECK(kinoko_replay_finish());CHECK(errors==0 && status().find("COMPLETED 4 frames")!=std::string::npos);
     {
+        // The editor may read an active recording. A competing writer must
+        // neither take it over nor truncate the bytes already published.
+        const auto file = root / fs::u8path(u8"录制-claim.krec");
+        kinoko::io::ExclusiveOutput first(file, std::ios::binary);
+        first.write("a\0b", 3).flush();
+        CHECK(first && bytes(file) == std::string("a\0b", 3));
+        auto other = std::async(std::launch::async, [&] {
+            kinoko::io::ExclusiveOutput second(file, std::ios::binary);
+            return second.is_open();
+        });
+        CHECK(!other.get());
+        first.put('c');
+        first.close();
+        CHECK(first && bytes(file) == std::string("a\0bc", 4));
+    }
+    {
         const auto aborted = root/"aborted-record";
         fs::create_directory(aborted);
         fs::current_path(aborted);
@@ -160,11 +177,29 @@ int main() {
         CHECK(!tas_paths(bridge / "capabilities.tmp", log, branch));
         CHECK(!tas_paths(recording, bridge / "error.txt", branch));
         CHECK(!tas_paths(recording, bridge / "error.tmp", branch));
+        const auto snapshot = bridge / "recording.krec";
+        std::ofstream(snapshot, std::ios::binary) << original_recording;
+        CHECK(!tas_paths(recording, snapshot, branch));
+        CHECK(!tas_paths(recording, bridge / "RECORDING.TMP", branch));
+        CHECK(tas_paths(snapshot, log, branch)); // A snapshot may still be a playback input.
         CHECK(!tas_paths(recording, log, bridge / "state.tmp"));
         CHECK(!tas_paths(recording, log, bridge / "STATE.TMP"));
         CHECK(!tas_paths(recording, log, bridge / "shortcut-1.txt"));
         CHECK(tas_paths(recording, aliases / "state.tmp", bridge / "shortcut-notes.txt"));
         if (!link_error) {
+            const auto alias = aliases / "snapshot.log";
+            CHECK(tas_paths(recording, alias, branch));
+            fs::create_hard_link(snapshot, alias);
+            CHECK(!kinoko_replay_start() && !kinoko_replay_finish(false));
+            CHECK(bytes(snapshot) == original_recording);
+            CHECK(!tas_paths(recording, alias, branch));
+            // The scratch name may alias an unrelated previous snapshot,
+            // even when all active session paths are distinct.
+            fs::create_hard_link(snapshot, bridge / "capabilities.tmp");
+            CHECK(tas_paths(recording, log, branch));
+            CHECK(!kinoko_replay_start() && !kinoko_replay_finish(false));
+            CHECK(bytes(snapshot) == original_recording && fs::equivalent(snapshot, bridge / "capabilities.tmp"));
+            fs::rename(bridge / "capabilities.txt", bridge / "previous-capabilities.txt");
             fs::create_hard_link(recording, bridge / "capabilities.txt");
             CHECK(!tas_paths(recording, log, branch));
         }

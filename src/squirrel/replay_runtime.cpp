@@ -1,4 +1,5 @@
 #include "kinoko/replay_runtime.hpp"
+#include "kinoko/exclusive_output.hpp"
 #include "kinoko/replay.hpp"
 #include "kinoko/tas_bridge.hpp"
 #include "kinoko/runtime_options.hpp"
@@ -24,7 +25,8 @@ namespace {
 enum class Mode {Off,Record,Playback};
 Mode mode=Mode::Off;
 std::ifstream input;
-std::ofstream output,status;
+kinoko::io::ExclusiveOutput output;
+std::ofstream status;
 std::ofstream details;
 uint64_t details_from=0;
 bool details_frame=false;
@@ -142,8 +144,11 @@ void open_details(const fs::path& replay, const fs::path& log, const fs::path& b
 }
 
 void start_writer(const fs::path& path, const std::string& identity, const char* conflict) {
-    if (fs::symlink_status(path).type() != fs::file_type::not_found) throw std::runtime_error(conflict);
     output.open(path, std::ios::binary);
+    if (!output) {
+        if (fs::symlink_status(path).type() != fs::file_type::not_found) throw std::runtime_error(conflict);
+        throw std::runtime_error("Cannot create replay recording");
+    }
     writer = std::make_unique<kinoko::replay::Writer>(output, identity);
 }
 
@@ -152,18 +157,15 @@ void export_snapshot() {
     const auto& recording = options.recording.empty() ? options.tas_output : options.recording;
     const auto temporary = options.tas_dir / "recording.tmp";
     const auto destination = options.tas_dir / "recording.krec";
-    // Both truncating the temporary and replacing the destination can destroy a session file.
+    // A snapshot must not replace an active session file.
     if (aliases_session_file(temporary, recording, options.status, options.playback) ||
         aliases_session_file(destination, recording, options.status, options.playback))
         throw std::runtime_error("Replay snapshot must differ from active session files");
-    if (fs::symlink_status(temporary).type() != fs::file_type::not_found)
-        throw std::runtime_error("Replay snapshot temporary file already exists");
-
     output.flush();
     std::ifstream prefix(recording, std::ios::binary);
     if (!writer || !output || !prefix) throw std::runtime_error("Cannot read recording prefix");
-    std::ofstream exported(temporary, std::ios::binary);
-    if (!exported) throw std::runtime_error("Cannot open recording snapshot");
+    kinoko::io::ExclusiveOutput exported(temporary, std::ios::binary);
+    if (!exported) throw std::runtime_error("Cannot create recording snapshot temporary file");
     writer->snapshot(prefix, exported);
     exported.close();
     if (!exported) throw std::runtime_error("Cannot close recording snapshot");
@@ -213,6 +215,8 @@ bool kinoko_replay_start() {
         }
         if (fs::exists(status_path) && fs::exists(replay_path) && fs::equivalent(status_path, replay_path))
             throw std::runtime_error("Replay status must differ from the recording/replay file");
+        if (kinoko::runtime::is_tas_bridge_file(status_path))
+            throw std::runtime_error("Replay status must differ from TAS files");
 
         mode = requested == "record" ? Mode::Record : Mode::Playback;
         status.open(status_path);
