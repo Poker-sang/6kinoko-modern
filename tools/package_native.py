@@ -47,6 +47,7 @@ runtime_files = [
 ]
 files = {relative: args.runtime / relative for relative in runtime_files}
 files.update({
+    "LICENSE": repo / "LICENSE",
     "config/input-actions.classic.cfg": repo / "config/input-actions.classic.cfg",
     "config/input-actions.split.cfg": repo / "config/input-actions.split.cfg",
     "MODS.md": repo / "docs/modern-platform/mods.md",

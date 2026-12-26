@@ -47,6 +47,7 @@ with zipfile.ZipFile(archive) as bundle:
             continue
         hashes[path.as_posix()] = hashlib.sha256(bundle.read(entry)).hexdigest()
     assert manifest["files"] == hashes
+    assert hashes["LICENSE"] == hashlib.sha256((repo / "LICENSE").read_bytes()).hexdigest()
     assert "MODS.md" in hashes
     assert {path for path in hashes if path.startswith("config/")} == {
         "config/input-actions.classic.cfg", "config/input-actions.split.cfg",
