@@ -168,6 +168,34 @@ int main() {
     CHECK(!kinoko_native_buffer_ensure(&output, sizeof(*output.begin)));
     output = prior;
 
+    // A first hit at index one can become stale as soon as a shorter layout
+    // takes over the same actor slot. An empty layout must leave the hint alone.
+    auto& hint = fixture.rider.collision_scan_cache[7];
+    const auto query_slot = [&](KinokoActLayout* layout) {
+        int32_t hits = 0;
+        CHECK(kinoko_collision_query_actor_map(fixture.collision(), layout, actor(fixture.rider), 7, &hits));
+        return hits;
+    };
+    pair[0].left = INT32_MIN;
+    fixture.layers[8].position_x = -1.25f;
+    CHECK(query_slot(fixture.layouts[8]) == 1 && output.begin[0].index == 1 && hint == 1);
+    CHECK(pair[1].fractional_left == 14.75f);
+    auto& shorter = fixture.maps[7].placements;
+    shorter.end = shorter.begin;
+    CHECK(query_slot(fixture.layouts[7]) == 0 && hint == 1);
+    shorter.end = shorter.begin + 1;
+    CHECK(query_slot(fixture.layouts[7]) == 1 && output.begin[0].layout == shorter.begin && hint == 0);
+
+    // A positive offset can push the starting placement past INT32_MAX.
+    // The backward pass must still reach the first placement.
+    pair[0].left = 0;
+    pair[1].left = INT32_MAX;
+    fixture.layers[8].position_x = 1.5f;
+    hint = 1;
+    CHECK(query_slot(fixture.layouts[8]) == 1 && output.begin[0].index == 0 && hint == 0);
+    pair[1].left = 16;
+    fixture.layers[8].position_x = 0;
+
     // Growth must reject an overrun of the current allocation, even if it would fit afterwards.
     kinoko::collision::HitBuffer small{};
     CHECK(kinoko_native_buffer_resize(&small, sizeof(*small.begin)));
@@ -203,6 +231,21 @@ int main() {
     CHECK(kinoko_collision_event_at_actor(manager, subject, 7) == 0);
     std::memcpy(&eighth_count, view.bytes(&ActorRecord::chip_cache_storage) + 7 * sizeof(int32_t), sizeof(eighth_count));
     CHECK(events.last_id == -1 && eighth_count == 0);
+
+    // Both points are exact floats. A 128-wide tile crosses the upper signed
+    // boundary, and the search window crosses the lower one at INT32_MIN.
+    definition.width = definition.height = 128;
+    std::memcpy(chip.bytes, &definition, sizeof(definition));
+    fixture.maps[7].max_chip_width = fixture.maps[7].max_chip_height = 128;
+    fixture.maps[7].placements = {pair, pair + 1, nullptr};
+    for (int32_t origin : {INT32_MIN, INT32_MAX - 127}) {
+        pair[0].left = pair[0].top = origin;
+        view.set(&ActorRecord::x, static_cast<float>(origin));
+        view.set(&ActorRecord::y, static_cast<float>(origin));
+        CHECK(kinoko_collision_event_at_actor(manager, subject, 7) == 0 && events.last_id == 7);
+        const float edge = static_cast<float>(static_cast<int64_t>(origin) + 128);
+        CHECK(events.last_bounds.right == edge && events.last_bounds.bottom == edge);
+    }
     kinoko_map_containers_destroy(manager);
     std::puts("PASS: visible map support ownership, actor hits, and collision and event layers beyond eight");
 }

@@ -85,12 +85,16 @@ extern "C" int32_t kinoko_collision_event_at_actor(KinokoMapManager *manager, Ki
     const int32_t x = static_cast<int32_t>(receiver.get(&ActorRecord::x));
     const int32_t y = static_cast<int32_t>(receiver.get(&ActorRecord::y));
     // Empty stock event layers store INT32_MIN for both extents.
-    const int32_t width = (std::max)(int32_t{0}, map.get(&LayoutRecord::max_chip_width));
-    const int32_t height = (std::max)(int32_t{0}, map.get(&LayoutRecord::max_chip_height));
+    const int64_t width = (std::max)(int32_t{0}, map.get(&LayoutRecord::max_chip_width));
+    const int64_t height = (std::max)(int32_t{0}, map.get(&LayoutRecord::max_chip_height));
+    // Only the query interface needs 32-bit bounds. Keep the actual edges wide.
+    const auto limit = [](int64_t value) {
+        return static_cast<int32_t>(std::clamp<int64_t>(value, INT32_MIN, INT32_MAX));
+    };
     PointHits scratch;
     int32_t cached = 0, count = 0;
     if (!kinoko_map_collision_query(scratch.state(), layout, &cached,
-        x - width, y - height, x + width, y + height, &count)) return 0;
+        limit(x - width), limit(y - height), limit(x + width), limit(y + height), &count)) return 0;
     constexpr auto stored_layers = sizeof(ActorRecord::chip_cache_storage) / sizeof(count);
     if (layer_index < stored_layers)
         std::memcpy(receiver.bytes(&ActorRecord::chip_cache_storage) + layer_index * sizeof(count), &count, sizeof(count));
@@ -98,9 +102,9 @@ extern "C" int32_t kinoko_collision_event_at_actor(KinokoMapManager *manager, Ki
     for (int32_t i = 0; i < count; ++i) {
         const PlacementView placement(const_cast<void *>(records[i].layout));
         const ChipView chip(const_cast<unsigned char *>(records[i].chip));
-        const int32_t left = placement.get(&Placement::left), top = placement.get(&Placement::top);
-        const int32_t right = left + chip.get(&ChipDefinition::width);
-        const int32_t bottom = top + chip.get(&ChipDefinition::height);
+        const int64_t left = placement.get(&Placement::left), top = placement.get(&Placement::top);
+        const int64_t right = left + chip.get(&ChipDefinition::width);
+        const int64_t bottom = top + chip.get(&ChipDefinition::height);
         // Point query uses local integer placement coordinates and half-open edges.
         if (left <= x && right > x && top <= y && bottom > y) {
             result.set(&ManagerRecord::last_id, static_cast<int32_t>(placement.get(&Placement::chip_id)));

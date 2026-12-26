@@ -87,7 +87,9 @@ int main() {
     CHECK(kinoko_map_update_visible(layout,0,0,100,100)==0); // invisible owner keeps queue
     CHECK(map.changed_chips.end-map.changed_chips.begin==2);
     layer.visible=1;
+    map.render_scan_cache = INT32_MIN;
     CHECK(kinoko_map_update_visible(layout,0,0,100,100)==0); // flush even with no visible placements
+    CHECK(map.render_scan_cache == INT32_MIN);
     CHECK(map.changed_chips.end==map.changed_chips.begin);
     CHECK(map.chip_sprites.begin[1].quad.vertices[0].u==0.5f);
     CHECK(!set_chip_rectangle(layout,9,7,8,9,10)); // ID >= definition count: mutates then fails
@@ -105,6 +107,7 @@ int main() {
     kinoko_native_buffer_replace(&map.placements, &placement, sizeof(placement));
     map.alpha=1;map.scale=2;map.max_chip_width=map.max_chip_height=32;
     CHECK(kinoko_map_update_visible(layout,0,0,100,100)==0 && map.render_count==1);
+    CHECK(map.render_scan_cache == 0);
     CHECK(map.render_quads.begin[0].positions[0].x==26 && map.render_quads.begin[0].positions[0].y==48);
     CHECK(map.render_quads.begin[0].vertices[0].color==0x7fffffffu);
     CHECK(map.chip_sprites.begin[1].quad.positions[0].x==0 && map.chip_sprites.begin[1].quad.vertices[0].color==0xffffffffu);
