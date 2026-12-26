@@ -4,6 +4,7 @@
 #include "kinoko/replay.hpp"
 #include "kinoko/runtime_options.hpp"
 #include "kinoko/audio_output.hpp"
+#include "tas_window_shortcuts.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -21,8 +22,7 @@ std::atomic<uint64_t> count{0};
 std::atomic<uint32_t> window_mask{0};
 enum class WindowCommand { none, step, toggle };
 std::atomic<WindowCommand> window_command{WindowCommand::none};
-struct Shortcuts { bool step, toggle, record; };
-Shortcuts previous_keys{};
+WindowShortcuts previous_keys{};
 std::atomic<bool> focus_requested{false};
 uint64_t shortcut_sequence=0;
 std::atomic<uint32_t> speed_percent{100};
@@ -64,6 +64,7 @@ struct PublishedState {
 PublishedState published;
 bool takeover=false,free_run=false;
 bool snapshot_requested=false;
+bool pause_pending=false;
 uint64_t last_input=0;uint32_t mask=0;
 EditPlan edits;
 void (*flush_handler)()=nullptr;
@@ -119,8 +120,12 @@ void pump_window(SDL_Window* window) {
     set(SDL_SCANCODE_A,(1u<<12)|(1u<<13));set(SDL_SCANCODE_C,1u<<14);
     set(SDL_SCANCODE_SPACE,1u<<4);set(SDL_SCANCODE_RETURN,1u<<11);set(SDL_SCANCODE_ESCAPE,1u<<13);
     window_mask=value;
-    const Shortcuts pressed{focused && keys[SDL_SCANCODE_F10], focused && keys[SDL_SCANCODE_F9],
-        focused && keys[SDL_SCANCODE_F8]};
+    update_window_shortcuts({focused && keys[SDL_SCANCODE_F10], focused && keys[SDL_SCANCODE_F9],
+                             focused && keys[SDL_SCANCODE_F8]});
+}
+void update_window_shortcuts(WindowShortcuts pressed) {
+    if (pressed.step && !previous_keys.step) window_command = WindowCommand::step;
+    else if (pressed.toggle && !previous_keys.toggle) window_command = WindowCommand::toggle;
     if (pressed.record && !previous_keys.record) {
         // The editor owns takeover/recovery; queue an intent, never mutate
         // recording mode locally. Unique files retain clicks while it is busy.
@@ -130,8 +135,6 @@ void pump_window(SDL_Window* window) {
         out << "KTASKEY1 " << id << " toggle-recording\n";
         close_and_replace(out, temporary, directory() / ("shortcut-" + std::to_string(id) + ".txt"));
     }
-    if (pressed.step && !previous_keys.step) window_command = WindowCommand::step;
-    else if (pressed.toggle && !previous_keys.toggle) window_command = WindowCommand::toggle;
     previous_keys = pressed;
 }
 void start(){
@@ -144,6 +147,7 @@ void start(){
     published = {};
     preview_failed = UINT64_MAX;
     snapshot_requested=false;
+    pause_pending=false;
     focus_requested=false;
     window_mask = 0;
     window_command = WindowCommand::none;
@@ -179,7 +183,7 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
     while(!stopping.load()) {
         const auto profile_tick=profiling()?SDL_GetTicksNS():0;
         const auto local = window_command.exchange(WindowCommand::none);
-        if (!fast_seeking() && edits.masks.empty()) {
+        if (!pause_pending && !fast_seeking() && edits.masks.empty()) {
             if (local == WindowCommand::step) { free_run = false; target = frames + 1; }
             if (local == WindowCommand::toggle) { free_run = !free_run; target = frames; }
         }
@@ -195,6 +199,10 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
         if(read && seq>sequence) {
             sequence=seq;
             if(verb=="stop"){shutdown();return false;}
+            // Snapshot and takeover leave boundary() before the paused frame
+            // is acknowledged. Ignore competing F9/F10 until publication,
+            // including keys received while a regular pause is flushing.
+            pause_pending = verb == "pause" || verb == "snapshot" || verb == "takeover";
             if(verb=="run" || verb=="target" || verb=="takeover") {
                 fast_seek=false;preview_request=0;next_frame_ns=0;audio::mute_output(false);
             }
@@ -250,6 +258,10 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
             throw std::runtime_error("Cannot publish TAS state");
         if(advance && !live && !edits.masks.empty() && frames==edits.first)takeover=true;
         if(takeover)return true; // Runtime changes mode, then re-enters this boundary.
+        if (pause_pending) {
+            window_command = WindowCommand::none; // Include keys sampled during the flush.
+            pause_pending = false;
+        }
         if(advance)return true;
         SDL_Delay(2);
     }

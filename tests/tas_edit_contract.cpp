@@ -3,6 +3,7 @@
 #include "kinoko/tas_bridge.hpp"
 #include "kinoko/runtime_options.hpp"
 #include "kinoko/runtime_clock.h"
+#include "../src/platform/tas_window_shortcuts.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -24,6 +25,7 @@ int main(){
     namespace fs=std::filesystem;
     auto root=fs::current_path()/"Testing"/("tas-edits-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(root);
     std::vector<std::string> args={"contract","--save-dir",root.u8string(),"--replay",(root/"source.krec").u8string(),"--replay-status",(root/"status").u8string(),"--replay-identity",std::string(64,'a'),"--tas-dir",root.u8string(),"--tas-output",(root/"out.krec").u8string()};
+    args.emplace_back("--tas-window");
     std::vector<char*> av;for(auto& a:args)av.push_back(a.data());std::string error;check(kinoko::runtime::parse_options(int(av.size()),av.data(),error));
     {std::ofstream out(root/"edit.bin",std::ios::binary);out<<bytes;}
     kinoko::tas::start();check(kinoko::tas::boundary(0,3,false));check(!kinoko::tas::take_control());
@@ -102,6 +104,48 @@ int main(){
     check(failed_preview.get() && contents(root / "image.rgba") == last_image);
     kinoko::tas::shutdown();
     fs::rename(root / "image.tmp", root / "blocked-image");
+
+    // A snapshot leaves the worker to export the file. Takeover similarly
+    // re-enters the same frame in live mode. F9/F10 during either transition
+    // must not overwrite the acknowledgement before the editor polls.
+    uint64_t command_id = 6;
+    for (const std::string verb : {"takeover", "snapshot", "pause"}) {
+        const auto request = std::to_string(++command_id) + " " + verb + " 0";
+        command(request.c_str());
+        kinoko::tas::start();
+        kinoko::tas::completed(2);
+        if (verb != "pause") {
+            check(kinoko::tas::boundary(2, 5, verb == "snapshot"));
+            check(kinoko::tas::take_snapshot_request() == (verb == "snapshot"));
+            check(kinoko::tas::take_control() == (verb == "takeover"));
+        }
+        const auto state_path = root / "state.txt";
+        fs::remove(state_path);
+        kinoko::tas::update_window_shortcuts({verb == "snapshot", verb != "snapshot", false});
+        static std::atomic<bool> flushed;
+        flushed = false;
+        kinoko::tas::set_flush_handler([] {
+            // A second key can arrive while the paused prefix is being flushed.
+            kinoko::tas::update_window_shortcuts({});
+            kinoko::tas::update_window_shortcuts({true, false, false});
+            flushed = true;
+        });
+        auto resumed = std::async(std::launch::async, [] { return kinoko::tas::boundary(2, 5, true); });
+        const bool published = wait([&] { return flushed && fs::exists(state_path); });
+        // Delay only the reader for two editor polling intervals. Never read
+        // state before this point, even if it is briefly visible.
+        const bool paused = published && resumed.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout;
+        std::string state;
+        std::getline(std::ifstream(state_path), state);
+        if (paused) {
+            kinoko::tas::update_window_shortcuts({});
+            kinoko::tas::update_window_shortcuts({true, false, false});
+        }
+        if (!paused || resumed.wait_for(std::chrono::seconds(3)) != std::future_status::ready) kinoko::tas::shutdown();
+        const bool advanced = resumed.get();
+        kinoko::tas::set_flush_handler(nullptr);
+        check(advanced && paused && state == "KTAS1 " + std::to_string(command_id) + " 2 5 live-paused");
+    }
 
     const auto limit = kinoko::replay::maximum_frames;
     for (bool live : {true, false}) {
