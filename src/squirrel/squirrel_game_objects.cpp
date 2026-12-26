@@ -38,6 +38,16 @@ template<class T> void write(void* bytes, const T& value) {
 }
 unsigned char* bytes(void* storage) { return static_cast<unsigned char*>(storage); }
 HSQOBJECT empty() { HSQOBJECT value; sq_resetobject(&value); return value; }
+// The caller has retained the incoming pair. Publish it (or clear the slot)
+// before releasing the current owner: a release hook may revisit this slot.
+void replace_callback(void* record, const ActCallback* next) {
+    const auto previous = read<ActCallback>(record);
+    if (!next && previous.closure._type == OT_NULL) return;
+    write(record, next ? *next : ActCallback{previous.vm, empty(), empty()});
+    if (previous.vm && previous.closure._type != OT_NULL)
+        upstream::sqrat_release_function(previous.vm, previous.environment, previous.closure);
+}
+
 class TrimStack final {
 public:
     explicit TrimStack(HSQUIRRELVM vm) : vm_(vm), top_(sq_gettop(vm)) {}
@@ -123,20 +133,13 @@ extern "C" int32_t kinoko_create_unbound_instance(struct SQVM* id, const int32_t
     return result._type == OT_INSTANCE && data_bits(result) != 0;
 }
 extern "C" void kinoko_release_act_callback(void* record) {
-    if (!record) return;
-    auto callback = read<ActCallback>(record);
-    if (callback.closure._type == OT_NULL) return;
-    if (callback.vm) upstream::sqrat_release_function(callback.vm,
-        callback.environment, callback.closure);
-    callback.environment = empty(); callback.closure = empty();
-    write(record, callback);
+    if (record) replace_callback(record, nullptr);
 }
 extern "C" void kinoko_copy_act_callback(struct SQVM* id, void* script, int32_t offset, void* global, const char* name) {
     auto vm = id;
     if (!vm || !script || !global || !name) return;
     auto* destination = bytes(script) + offset;
     kinoko_release_act_callback(destination);
-    auto callback = read<ActCallback>(destination);
     int32_t pair[sizeof(HSQOBJECT)/sizeof(int32_t)]; write(pair, empty());
     const auto found = kinoko_sqrat_get(global, name, pair);
     // Only metadata diagnostics: no additional scripted lookup or path dereference.
@@ -146,11 +149,11 @@ extern "C" void kinoko_copy_act_callback(struct SQVM* id, void* script, int32_t 
     // A present null slot disables the callback. Sqrat's Function destructor
     // skips null closures, so retaining its environment here would leak it.
     if (found && closure._type != OT_NULL) {
-        callback.vm = id;
-        callback.environment = read<HSQOBJECT>(bytes(global) + offsetof(kinoko::act::LayerObjectRecord,value));
-        callback.closure = closure;
-        upstream::sqrat_retain_function(vm, callback.environment, callback.closure);
-        write(destination, callback);
+        const auto environment = read<HSQOBJECT>(bytes(global) + offsetof(kinoko::act::LayerObjectRecord, value));
+        const ActCallback callback{vm, environment, closure};
+        upstream::sqrat_retain_function(vm, environment, closure);
+        // A scripted _get can have installed another callback during lookup.
+        replace_callback(destination, &callback);
     }
     kinoko_sqrat_release_pair(vm, pair);
 }
@@ -160,12 +163,12 @@ extern "C" int32_t kinoko_bind_act_resource_root(void* resource, SQVM* vm, const
     if (incoming._type != OT_TABLE || !data_bits(incoming)) return 0;
     auto* storage = bytes(resource) + resource_root_offset;
     auto previous = read<ResourceRoot>(storage);
-    // Snapshot and acquire BEFORE release: pair may be this resource's own root
-    // and that root may have its last live handle in the resource.
+    // Retain first for self-binding. Publish before the old root's release
+    // hook can observe or rebind this resource.
     sq_addref(vm, &incoming);
+    write(storage, ResourceRoot{vm, incoming});
     if (previous.vm && (previous.root._type & SQOBJECT_REF_COUNTED) && data_bits(previous.root))
         sq_release(previous.vm, &previous.root);
-    write(storage, ResourceRoot{vm, incoming});
     kinoko_trace_i32("450e30:root-resource", diagnostic_address(resource));
     kinoko_trace_i32("450e30:root-vm", diagnostic_address(vm));
     return 1;
