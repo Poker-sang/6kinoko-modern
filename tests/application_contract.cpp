@@ -28,7 +28,6 @@ enum Step {
 };
 std::vector<Step> lifecycle;
 }
-namespace kinoko::graphics { void stop() {} }
 extern "C" {
 KinokoRenderer kinoko_renderer{};
 KinokoCriticalSection kinoko_graphics_lock{};
