@@ -114,13 +114,14 @@ int main(){
         command(request.c_str());
         kinoko::tas::start();
         kinoko::tas::completed(2);
+        const auto state_path = root / "state.txt";
+        fs::remove(state_path);
         if (verb != "pause") {
             check(kinoko::tas::boundary(2, 5, verb == "snapshot"));
             check(kinoko::tas::take_snapshot_request() == (verb == "snapshot"));
             check(kinoko::tas::take_control() == (verb == "takeover"));
+            check(!fs::exists(state_path)); // The runtime has not completed the request yet.
         }
-        const auto state_path = root / "state.txt";
-        fs::remove(state_path);
         kinoko::tas::update_window_shortcuts({verb == "snapshot", verb != "snapshot", false});
         static std::atomic<bool> flushed;
         flushed = false;

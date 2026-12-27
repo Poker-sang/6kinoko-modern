@@ -110,7 +110,8 @@ bool enabled(){return !directory().empty();}
 bool embedded(){return enabled() && !runtime::options().tas_window;}
 void pump_window(SDL_Window* window) {
     if(!enabled() || embedded())return;
-    if(focus_requested.exchange(false))SDL_RaiseWindow(window);
+    const bool raise = focus_requested.load();
+    if (raise) SDL_RaiseWindow(window);
     const bool focused=(SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)!=0;
     const bool* keys=SDL_GetKeyboardState(nullptr);uint32_t value=0;
     auto set=[&](SDL_Scancode key,uint32_t bits){if(focused && keys[key])value|=bits;};
@@ -122,6 +123,8 @@ void pump_window(SDL_Window* window) {
     window_mask=value;
     update_window_shortcuts({focused && keys[SDL_SCANCODE_F10], focused && keys[SDL_SCANCODE_F9],
                              focused && keys[SDL_SCANCODE_F8]});
+    // Release the waiting boundary only after the SDL request and this input sample.
+    if (raise) focus_requested = false;
 }
 void update_window_shortcuts(WindowShortcuts pressed) {
     if (pressed.step && !previous_keys.step) window_command = WindowCommand::step;
@@ -231,6 +234,9 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
                 free_run = false;
                 target = frames;
                 mask = 0;
+                // Only the live boundary can acknowledge this command. Publishing
+                // "paused" here would expose the new sequence in the old mode.
+                if (takeover) return true;
             }
         }
         if (!edits.masks.empty()) total = edits.masks.size();
@@ -257,7 +263,6 @@ bool boundary(uint64_t frames,uint64_t total,bool live) {
         if (!publish(frames, total, advance ? (live ? "live" : "playing") : (live ? "live-paused" : "paused")))
             throw std::runtime_error("Cannot publish TAS state");
         if(advance && !live && !edits.masks.empty() && frames==edits.first)takeover=true;
-        if(takeover)return true; // Runtime changes mode, then re-enters this boundary.
         if (pause_pending) {
             window_command = WindowCommand::none; // Include keys sampled during the flush.
             pause_pending = false;
