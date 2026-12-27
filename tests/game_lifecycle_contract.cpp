@@ -22,7 +22,7 @@ kinoko::actor::ManagerPrefix actors{};
 KinokoGameObjects objects{nullptr, reinterpret_cast<KinokoActorManager*>(&actors), nullptr, nullptr};
 bool callback_changes_mask=false, camera_changes_mask=false, alpha_changes_mask=false;
 int begin_result=1;
-bool scripts_ready = true;
+bool scripts_ready = true, input_ready = true;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"game lifecycle line %d: %s\n",__LINE__,#x); std::abort(); } } while (0)
 void expect(std::initializer_list<int> expected) { CHECK(calls==std::vector<int>(expected)); calls.clear(); }
 }
@@ -34,7 +34,8 @@ const KinokoGameObjects* kinoko_game_objects() { return &objects; }
 void kinoko_game_prepare_scripts() { calls.push_back(1); }
 int32_t kinoko_audio_initialize_playback() { calls.push_back(2); return 0; }
 int32_t kinoko_game_register_scripts() { calls.push_back(3); return scripts_ready; }
-int32_t kinoko_game_initialize_input(KinokoInputManager*) { calls.push_back(4); return 0; }
+int32_t kinoko_game_initialize_input(KinokoInputManager*) { calls.push_back(4); return input_ready; }
+void kinoko_game_release_input(KinokoInputManager* input) { CHECK(input == objects.input); calls.push_back(19); }
 int32_t kinoko_actor_manager_initialize(KinokoActorManager* p) { CHECK(p==objects.actors); calls.push_back(5); return 0; }
 int32_t kinoko_camera_initialize(KinokoCamera*) { calls.push_back(6); return 0; }
 int32_t kinoko_game_load_boot_script() { calls.push_back(7); return 71; }
@@ -71,6 +72,9 @@ int main() {
     scripts_ready = false;
     CHECK(!manager->methods->initialize(manager, nullptr)); expect({30,31,32,33,1,2,3});
     scripts_ready = true;
+    input_ready = false;
+    CHECK(!manager->methods->initialize(manager, nullptr)); expect({30,31,32,33,1,2,3,4});
+    input_ready = true;
     CHECK(manager->methods->initialize(manager,nullptr)==71); expect({30,31,32,33,1,2,3,4,5,6,7});
     CHECK(manager->methods->create_scene(manager,nullptr,1)==nullptr);
     CHECK(manager->methods->create_scene(manager,nullptr,-1)==nullptr);
@@ -95,6 +99,6 @@ int main() {
     const auto* methods=scene->methods;
     scene->methods->destroy(scene,nullptr,0); CHECK(scene->methods!=methods); std::free(scene);
     scene=manager->methods->create_scene(manager,nullptr,0); CHECK(scene); scene->methods->destroy(scene,nullptr,1);
-    CHECK(manager->methods->shutdown(manager,nullptr)==81); expect({10,11,12,13,14,15,16,17,18});
+    CHECK(manager->methods->shutdown(manager,nullptr)==81); expect({10,11,12,13,19,14,15,16,17,18});
     std::free(manager);
 }

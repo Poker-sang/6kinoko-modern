@@ -135,13 +135,12 @@ extern "C" int32_t kinoko_register_input_class(void) {
 // owns native-sized storage; these symbols borrow its SqPlus globals.
 extern "C" int32_t kinoko_input_initialize_script_instance(KinokoInputManager* manager) {
     if (!manager) return 0;
-    static bool devices_constructed = false;
     const auto& host = *kinoko_input_script_symbols();
-    if (!devices_constructed) {
+    if (!manager->devices) {
         std::memset(manager, 0, host.manager_storage_bytes);
         manager->script_object = {host.object_vtable, host.null_type, host.null_data};
-        kinoko_input_manager_construct_devices(manager, static_cast<uint32_t>(kinoko_input_snapshot.controller_count));
-        devices_constructed = true;
+        const auto controllers = static_cast<uint32_t>(kinoko_input_snapshot.controller_count);
+        if (!kinoko_input_manager_construct_devices(manager, controllers)) return 0;
     }
     kinoko_trace("46e6f0:begin");
     kinoko_trace_i32("46e6f0:this", static_cast<int32_t>(reinterpret_cast<uintptr_t>(manager)));
@@ -155,8 +154,8 @@ extern "C" int32_t kinoko_input_initialize_script_instance(KinokoInputManager* m
     kinoko_trace_i32("46e6f0:instance-data", static_cast<int32_t>(data_bits(instance.value)));
     kinoko_sqplus_object_assign(&manager->script_object, &instance);
     kinoko_sqplus_object_destroy(&instance);
-    kinoko_sqplus_object_set_instance(&manager->script_object, manager);
-    kinoko_sqplus_object_raw_set_name(host.root, "input", &manager->script_object);
+    if (!kinoko_sqplus_object_set_instance(&manager->script_object, manager) ||
+        !kinoko_sqplus_object_raw_set_name(host.root, "input", &manager->script_object)) return 0;
     kinoko_trace("46e6f0:done");
     return 1;
 }

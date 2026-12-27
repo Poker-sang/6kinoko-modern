@@ -24,7 +24,8 @@ typedef struct KinokoInputManager {
 #ifdef __cplusplus
 extern "C" {
 #endif
-void kinoko_input_manager_construct_devices(KinokoInputManager*, uint32_t controllers);
+int32_t kinoko_input_manager_construct_devices(KinokoInputManager*, uint32_t controllers);
+void kinoko_input_manager_destroy_devices(KinokoInputManager*);
 int32_t kinoko_input_manager_update(KinokoInputManager*);
 void kinoko_input_actions_update(KinokoInputManager*);
 int32_t kinoko_input_save_config(KinokoInputManager*, const char* path);

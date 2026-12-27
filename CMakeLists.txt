@@ -946,12 +946,14 @@ add_executable(kinoko_input_copy_contract tests/input_copy_contract.cpp src/reco
 target_include_directories(kinoko_input_copy_contract PRIVATE include)
 add_test(NAME input_copy_contract COMMAND kinoko_input_copy_contract)
 
-add_executable(kinoko_input_frame_contract tests/input_frame_contract.cpp src/reconstructed/input_frame.cpp src/reconstructed/input_copy.cpp src/reconstructed/input_aggregation.cpp src/reconstructed/input_keys.cpp)
-target_include_directories(kinoko_input_frame_contract PRIVATE include)
+add_executable(kinoko_input_frame_contract tests/input_frame_contract.cpp tests/allocation_failure.cpp
+    src/reconstructed/input_frame.cpp src/reconstructed/input_copy.cpp src/reconstructed/input_aggregation.cpp
+    src/reconstructed/input_keys.cpp src/reconstructed/input_runtime.cpp)
+target_link_libraries(kinoko_input_frame_contract PRIVATE kinoko_input_service kinoko_file_service kinoko_runtime_services)
 add_test(NAME input_frame_contract COMMAND kinoko_input_frame_contract)
 
 kinoko_add_compatibility_contracts(
-    script_callback_status string_atlas input_device act_key_clone act_association map_chip_cache collision_support
+    script_callback_status string_atlas input_device input_frame act_key_clone act_association map_chip_cache collision_support
     pat_animation audio_runtime act_callback_ownership squirrel_source_vm squirrel_vm_bootstrap squirrel_native_calls
     game_script game_lifecycle application sqrat_object squirrel_game_objects squirrel_host_object
     act_document_optimized act_resource_pass act_runtime_owner stage_owner map_manager map_activation map_loading

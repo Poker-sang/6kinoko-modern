@@ -43,7 +43,7 @@ extern "C" int32_t kinoko_game_initialize(void) {
     kinoko_trace("469640:audio-done");
     if (!kinoko_game_register_scripts()) return 0;
     kinoko_trace("469640:alloc-begin");
-    kinoko_game_initialize_input(objects.input);
+    if (!kinoko_game_initialize_input(objects.input)) return 0;
     kinoko_trace("469640:alloc-done");
     kinoko_trace("469640:actor-begin");
     kinoko_actor_manager_initialize(objects.actors);
@@ -64,6 +64,7 @@ extern "C" int32_t kinoko_game_shutdown(void) {
     kinoko_game_clear_actors(objects.actors);
     kinoko_clear_global_stages();
     kinoko_clear_global_sound();
+    kinoko_game_release_input(objects.input);
     return kinoko_game_release_script_state();
 }
 extern "C" int32_t kinoko_game_update(void) {

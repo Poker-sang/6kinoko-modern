@@ -648,6 +648,14 @@ int32_t kinoko_game_initialize_input(KinokoInputManager *input) {
     return kinoko_input_initialize_script_instance(input);
 }
 
+void kinoko_game_release_input(KinokoInputManager *input) {
+    if (!input || !input->devices) return;
+    // The root table can still hold the instance while VM wrappers unwind.
+    kinoko_sqplus_object_set_instance(&input->script_object, nullptr);
+    kinoko_sqplus_object_reset(&input->script_object);
+    kinoko_input_manager_destroy_devices(input);
+}
+
 int32_t kinoko_game_update_input(KinokoInputManager *input) {
     const auto result = kinoko_input_manager_update(input);
     kinoko_input_actions_update(input);
