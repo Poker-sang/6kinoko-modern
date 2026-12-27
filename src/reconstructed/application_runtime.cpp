@@ -197,9 +197,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARAM param
         last_move_frame=0;
         if (!move_frame_timer) move_frame_timer=SetTimer(window,move_frame_timer_id,16,nullptr);
     } else if (message == WM_EXITSIZEMOVE) {
-    #ifdef _WIN32
-    stop_move_frames(window);
-#endif
+        stop_move_frames(window);
     } else if (message == WM_TIMER && moving_window && move_frame_timer && key == move_frame_timer) {
         poll_move_frame();
         return 0;
@@ -209,6 +207,24 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM key, LPARAM param
     return result;
 }
 #endif
+
+// Startup can fail after the Windows move/size hook has been installed.
+// Restore SDL's procedure before destroying its window on every exit.
+struct WindowSession {
+    kinoko::platform::Platform& platform;
+#ifdef _WIN32
+    HWND hooked_window{};
+#endif
+    ~WindowSession() {
+#ifdef _WIN32
+        if (hooked_window) {
+            stop_move_frames(hooked_window);
+            SetWindowLongPtrW(hooked_window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(sdl_window_proc));
+        }
+#endif
+        platform.close();
+    }
+};
 }
 
 // 40D836..40D872: input service, keyboard and enumeration are required when
@@ -322,42 +338,50 @@ extern "C" int kinoko_application_run(int show_command) {
     }
     // SDL expects UTF-8; the inherited title accessor contains CP932 bytes.
     auto& platform = kinoko::platform::host();
-    if (!platform.open(u8"魔理沙と６つのキノコ",640,480)) {
+    bool hidden = kinoko::tas::embedded();
+#ifdef _WIN32
+    hidden = hidden || show_command == SW_HIDE;
+#else
+    (void)show_command;
+#endif
+    if (!platform.open(u8"魔理沙と６つのキノコ", 640, 480, hidden)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"SDL initialization failed",SDL_GetError(),nullptr); return 1;
     }
+    WindowSession session{platform};
 #ifdef _WIN32
     HWND window=static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(platform.window()),
         SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr));
-    if (!window) { platform.close(); return 1; }
+    if (!window) return 1;
     sdl_window_proc=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window,GWLP_WNDPROC,
         reinterpret_cast<LONG_PTR>(window_proc)));
-    if (!sdl_window_proc) { platform.close(); return 1; }
+    if (!sdl_window_proc) return 1;
+    session.hooked_window = window;
     // The entrypoint still receives Windows launch hints; window operations
     // themselves are SDL calls on the main thread.
-    if(show_command==SW_HIDE || kinoko::tas::embedded()) SDL_HideWindow(platform.window());
-    else {
-        SDL_ShowWindow(platform.window());
+    if (!hidden) {
         if(show_command==SW_SHOWMINIMIZED || show_command==SW_MINIMIZE || show_command==SW_SHOWMINNOACTIVE)
             SDL_MinimizeWindow(platform.window());
         else if(show_command==SW_SHOWMAXIMIZED) SDL_MaximizeWindow(platform.window());
     }
-#else
-    (void)show_command;
-    if(!kinoko::tas::embedded())SDL_ShowWindow(platform.window());
 #endif
     std::string mod_error;
     const char* catalog=SDL_getenv("KINOKO_MOD_CATALOG");
     if(!kinoko::mods::load(catalog && *catalog?std::filesystem::u8path(catalog):std::filesystem::path{},mod_error)) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Mod loading failed",mod_error.c_str(),nullptr);platform.close();return 1;
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Mod loading failed",mod_error.c_str(),nullptr);
+        return 1;
     }
     if(!kinoko::mods::active().empty()) {
         const auto& options=kinoko::runtime::options();
         const char* replay_mode=SDL_getenv("KINOKO_REPLAY_MODE");
         if(options.save_dir.empty() || !options.recording.empty() || !options.playback.empty() || (replay_mode && *replay_mode)) {
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Mod session","Use the Mod launcher with an isolated save directory. Mod replay integration is not available yet.",nullptr);platform.close();return 1;
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Mod session","Use the Mod launcher with an isolated save directory. Mod replay integration is not available yet.",nullptr);
+            return 1;
         }
     }
-    if(!kinoko_replay_start()) {kinoko_replay_finish(false);platform.close();return 1;}
+    if (!kinoko_replay_start()) {
+        kinoko_replay_finish(false);
+        return 1;
+    }
     Configuration config;
     config.manager = kinoko::game::create_manager();
     const bool initialized = config.manager && initialize(config);
@@ -365,17 +389,10 @@ extern "C" int kinoko_application_run(int show_command) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Mod script failed",kinoko::mods::startup_error().c_str(),platform.window());
     else if (!initialized) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Error",u8"初期化失敗",platform.window());
     else message_loop();
-#ifdef _WIN32
-    stop_move_frames(window);
-#endif
     kinoko::tas::shutdown();
     kinoko_application_shutdown();
     const bool load_failed = state.scene_load_failed.load();
     const bool succeeded = kinoko_replay_finish(initialized && !load_failed);
     if (load_failed) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Error", "Cannot load scene.", platform.window());
-#ifdef _WIN32
-    SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(sdl_window_proc));
-#endif
-    platform.close();
     return succeeded ? 0 : 1;
 }

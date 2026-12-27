@@ -22,7 +22,6 @@ add_executable(kinoko_platform_contract tests/platform_contract.cpp)
 target_link_libraries(kinoko_platform_contract PRIVATE kinoko_platform)
 enable_testing()
 add_test(NAME platform_contract COMMAND kinoko_platform_contract)
-set_tests_properties(platform_contract PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
 
 add_library(kinoko_audio_output STATIC src/platform/audio_ring.cpp src/platform/sdl_audio_output.cpp)
 target_include_directories(kinoko_audio_output PUBLIC include)
@@ -326,6 +325,8 @@ target_link_libraries(kinoko_input_service PUBLIC kinoko_platform)
 add_executable(kinoko_input_service_contract tests/input_service_contract.cpp)
 target_link_libraries(kinoko_input_service_contract PRIVATE kinoko_input_service)
 add_test(NAME input_service_contract COMMAND kinoko_input_service_contract)
+set_tests_properties(platform_contract input_service_contract PROPERTIES
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy" TIMEOUT 30)
 
 add_executable(kinoko_text_encoding_contract tests/text_encoding_contract.cpp)
 target_link_libraries(kinoko_text_encoding_contract PRIVATE kinoko_platform)

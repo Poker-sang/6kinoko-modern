@@ -17,10 +17,11 @@ extern "C" int32_t kinoko_input_open_keyboard() { return initialized; }
 extern "C" int32_t kinoko_input_open_controllers() {
     // Manager/script initialization enumerates controllers before the first
     // update frame. Publish the main-thread startup snapshot now, like 408C50.
-    return initialized ? kinoko_input_poll() : 0;
+    return kinoko_input_poll();
 }
 extern "C" int32_t kinoko_input_open_mouse() { return initialized; }
 extern "C" int32_t kinoko_input_poll() {
+    if (!initialized) return 0;
     const auto input=kinoko::platform::host().consume_input();
     std::copy(input.keys.begin(),input.keys.end(),kinoko_keyboard_state);
     for(int i=0;i<input.controller_count;++i) {

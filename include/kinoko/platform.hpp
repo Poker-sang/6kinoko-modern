@@ -38,6 +38,7 @@ public:
     SDL_Window* window() const noexcept;
     void close();
 private:
+    void sample_input(float wheel, bool lost_focus);
     struct State;
     std::unique_ptr<State> state_;
 };

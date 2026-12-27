@@ -142,6 +142,8 @@ struct Platform::State {
     Input input;
     struct Joystick { SDL_JoystickID id; SDL_Joystick* handle; };
     std::vector<Joystick> joysticks;
+    // Allocate every slot before acquiring any SDL handles.
+    State() { joysticks.reserve(input.controllers.size()); }
     void add(SDL_JoystickID id) {
         for (auto& j : joysticks) if (j.id == id) return;
         if (joysticks.size() == input.controllers.size()) return;
@@ -157,22 +159,31 @@ bool Platform::open(const char* title, int width, int height, bool hidden) {
     state_->initialized = true;
     state_->window = SDL_CreateWindow(title, width, height, hidden ? SDL_WINDOW_HIDDEN : 0);
     if (!state_->window) { close(); return false; }
+    // Seed the device cache without consuming a quit or close event before
+    // the application loop can act on it.
+    SDL_PumpEvents();
     int count = 0;
     auto* ids = SDL_GetJoysticks(&count);
     for (int i = 0; i < count; ++i) state_->add(ids[i]);
     SDL_free(ids);
-    pump();
+    sample_input(0, false);
     return true;
 }
 bool Platform::pump() {
     if (!state_->window) return false;
+    const auto window_id = SDL_GetWindowID(state_->window);
     bool running = true;
+    bool lost_focus = false;
     SDL_Event event;
     float wheel = 0;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT ||
-            (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(state_->window))) running = false;
-        if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == SDL_GetWindowID(state_->window)
+            (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == window_id)) running = false;
+        if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST && event.window.windowID == window_id) {
+            lost_focus = true;
+            wheel = 0;
+        }
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == window_id
             && event.key.scancode == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_ALT) && !event.key.repeat)
             state_->fullscreen_request = !state_->fullscreen_request;
         if (event.type == SDL_EVENT_JOYSTICK_ADDED) state_->add(event.jdevice.which);
@@ -182,7 +193,7 @@ bool Platform::pump() {
                 SDL_CloseJoystick(j.handle); j.handle = nullptr;
             }
         }
-        if (event.type == SDL_EVENT_MOUSE_WHEEL) wheel += event.wheel.y *
+        if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.windowID == window_id) wheel += event.wheel.y *
             (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f);
     }
     std::string title;
@@ -193,6 +204,10 @@ bool Platform::pump() {
         if(update_title) title=std::move(state_->pending_title);
     }
     if(update_title) SDL_SetWindowTitle(state_->window,title.c_str());
+    sample_input(wheel, lost_focus);
+    return running;
+}
+void Platform::sample_input(float wheel, bool lost_focus) {
     Input next;
     const bool focused = (SDL_GetWindowFlags(state_->window) & SDL_WINDOW_INPUT_FOCUS) != 0;
     int count = 0;
@@ -230,14 +245,19 @@ bool Platform::pump() {
     float dx=0,dy=0;
     const auto buttons=SDL_GetRelativeMouseState(&dx,&dy);
     if (focused) {
-        next.mouse_x=static_cast<std::int32_t>(dx); next.mouse_y=static_cast<std::int32_t>(dy);
+        // A loss and regain can share one pump. SDL's relative delta and
+        // our unconsumed motion then span two different focus intervals.
+        if (!lost_focus) {
+            next.mouse_x=static_cast<std::int32_t>(dx);
+            next.mouse_y=static_cast<std::int32_t>(dy);
+        }
         next.mouse_wheel=static_cast<std::int32_t>(wheel*120);
         // DirectInput ordering: left, right, middle, X1, X2.
         const int order[]={SDL_BUTTON_LEFT,SDL_BUTTON_RIGHT,SDL_BUTTON_MIDDLE,SDL_BUTTON_X1,SDL_BUTTON_X2};
         for(int i=0;i<5;++i) next.mouse_buttons[i]=(buttons & SDL_BUTTON_MASK(order[i])) ? 0x80 : 0;
     }
     std::lock_guard<std::mutex> lock(state_->mutex);
-    if (focused) {
+    if (focused && !lost_focus) {
         auto sum=[](std::int32_t a,std::int32_t b) {
             return static_cast<std::int32_t>(std::clamp<std::int64_t>(std::int64_t(a)+b,INT32_MIN,INT32_MAX));
         };
@@ -246,7 +266,6 @@ bool Platform::pump() {
         next.mouse_wheel=sum(next.mouse_wheel,state_->input.mouse_wheel);
     }
     state_->input=next;
-    return running;
 }
 bool Platform::take_fullscreen_request() noexcept { return std::exchange(state_->fullscreen_request,false); }
 void Platform::request_title(const char* title) {
