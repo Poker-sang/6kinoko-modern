@@ -48,8 +48,11 @@ target_include_directories(kinoko_core PUBLIC include)
 
 add_library(kinoko_actor_collision STATIC src/reconstructed/actor_collision.cpp src/platform/game_math.cpp src/platform/audio_math.cpp)
 target_include_directories(kinoko_actor_collision PUBLIC include)
-option(KINOKO_MATH_AUDIT "Record the first update-thread rounding change" OFF)
+option(KINOKO_MATH_AUDIT "Record the first update-thread rounding change (Windows MSVC only)" OFF)
 if(KINOKO_MATH_AUDIT)
+    if(NOT WIN32 OR NOT MSVC)
+        message(FATAL_ERROR "KINOKO_MATH_AUDIT requires Windows and MSVC for CRT rounding controls and stack capture")
+    endif()
     target_compile_definitions(kinoko_actor_collision PUBLIC KINOKO_MATH_AUDIT)
 endif()
 
@@ -373,6 +376,10 @@ add_library(kinoko_squirrel_cpp_vm STATIC
     "${KINOKO_SQUIRREL2_ROOT}/squirrel/sqvm.cpp"
 )
 target_link_libraries(kinoko_squirrel_cpp_vm PUBLIC kinoko_replay kinoko_native_control kinoko_zlib kinoko_platform kinoko_audio_output kinoko_file_service)
+if(KINOKO_MATH_AUDIT)
+    # application_runtime.cpp owns the checkpoints and needs the same definition as game_math.cpp.
+    target_link_libraries(kinoko_squirrel_cpp_vm PRIVATE kinoko_actor_collision)
+endif()
 target_include_directories(kinoko_squirrel_cpp_vm PRIVATE
     third_party/stb
     "${KINOKO_SQUIRREL2_ROOT}/include"

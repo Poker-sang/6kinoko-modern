@@ -3,22 +3,58 @@
 #include <cfenv>
 #ifdef KINOKO_MATH_AUDIT
 #include <windows.h>
+#include <algorithm>
 #include <cstdio>
-#include <cstring>
-static thread_local bool audit_active=false;
-static thread_local unsigned audit_previous=0;
-extern "C" void kinoko_math_checkpoint(const char *phase,uint32_t detail) {
-    if(!audit_active)return;
-    unsigned current=0;_controlfp_s(&current,0,0);
-    if((current&_MCW_RC)==audit_previous)return;
-    audit_active=false;
-    char path[MAX_PATH];GetModuleFileNameA(nullptr,path,MAX_PATH);
-    char *slash=std::strrchr(path,'\\');if(!slash)return;
-    std::strcpy(slash+1,"fp-first-change.txt");
-    FILE *file=nullptr;fopen_s(&file,path,"wx");if(!file)return;
-    std::fprintf(file,"phase=%s detail=%08x previous=%08x current=%08x thread=%lu base=%p\n",phase,detail,audit_previous,current,GetCurrentThreadId(),GetModuleHandleA(nullptr));
-    void *stack[32];auto count=CaptureStackBackTrace(0,32,stack,nullptr);
-    for(USHORT i=0;i<count;++i)std::fprintf(file,"%p\n",stack[i]);
+#include <new>
+#include <string>
+
+namespace {
+thread_local bool audit_active = false;
+thread_local unsigned audit_previous = 0;
+
+std::FILE* open_audit_file() noexcept try {
+    // GetModuleFileNameW returns the buffer size on truncation. Never open a
+    // partial path or fall back to the process working directory.
+    constexpr DWORD capacity = 32768;
+    std::wstring path(capacity, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, path.data(), capacity);
+    if (!length || length >= capacity) return nullptr;
+    path.resize(length);
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    const auto slash = path.rfind(L'\\');
+    if (slash == std::wstring::npos) return nullptr;
+    path.replace(slash + 1, std::wstring::npos, L"fp-first-change.txt");
+
+    // The new filename can cross MAX_PATH even for a short executable name.
+    if (path.size() >= MAX_PATH && path.compare(0, 4, LR"(\\?\)") != 0 &&
+        path.compare(0, 4, LR"(\\.\)") != 0) {
+        if (path.compare(0, 2, LR"(\\)") == 0)
+            path.replace(0, 2, LR"(\\?\UNC\)");
+        else
+            path.insert(0, LR"(\\?\)");
+    }
+    if (path.size() >= capacity) return nullptr;
+    std::FILE* file = nullptr;
+    return _wfopen_s(&file, path.c_str(), L"wx") == 0 ? file : nullptr;
+} catch (const std::bad_alloc&) {
+    return nullptr;
+}
+}
+
+extern "C" void kinoko_math_checkpoint(const char* phase, uint32_t detail) {
+    if (!audit_active) return;
+    unsigned current = 0;
+    if (_controlfp_s(&current, 0, 0) != 0 || (current & _MCW_RC) == audit_previous) return;
+
+    audit_active = false;
+    auto* file = open_audit_file();
+    if (!file) return;
+    std::fprintf(file, "phase=%s detail=%08x previous=%08x current=%08x thread=%lu base=%p\n",
+                 phase, detail, audit_previous, current, GetCurrentThreadId(),
+                 static_cast<void*>(GetModuleHandleW(nullptr)));
+    void* stack[32];
+    const auto count = CaptureStackBackTrace(0, 32, stack, nullptr);
+    for (USHORT i = 0; i < count; ++i) std::fprintf(file, "%p\n", stack[i]);
     std::fclose(file);
 }
 #endif
@@ -57,7 +93,8 @@ public:
 extern "C" unsigned long kinoko_run_game_math(unsigned long (__stdcall *update)(void *), void *argument) noexcept(false) {
     GameRoundingScope rounding;
 #ifdef KINOKO_MATH_AUDIT
-    audit_previous=_RC_UP; audit_active=true;
+    audit_previous = _RC_UP;
+    audit_active = true;
 #endif
     return update(argument);
 }
