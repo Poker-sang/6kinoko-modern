@@ -204,7 +204,11 @@ struct Device::State {
         }
         }
         if(const auto requested=tas::requested_preview();requested && requested==deferred_frame) {
-            submit(deferred_screen,requested);deferred_screen.clear();deferred_frame=0;
+            // submit moves individual passes. A failed submission must not
+            // leave the same request pointing at partially consumed draws.
+            auto frame = std::move(deferred_screen);
+            deferred_frame = 0;
+            submit(frame, requested);
         }
         renderer->poll_tas();
         for(auto i=uploaded.begin();i!=uploaded.end();){

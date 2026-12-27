@@ -262,9 +262,15 @@ bool Renderer::present(const std::vector<Pass>& passes,uint64_t frame_number) {
         if(!s.embedded) {
             SDL_GPUTextureCreateInfo info{};info.type=SDL_GPU_TEXTURETYPE_2D;info.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
             info.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;info.width=width;info.height=height;info.layer_count_or_depth=1;info.num_levels=1;
-            s.embedded=SDL_CreateGPUTexture(s.device,&info);require(s.embedded,"Create TAS render target");
+            auto* embedded = SDL_CreateGPUTexture(s.device, &info);
+            require(embedded, "Create TAS render target");
             SDL_GPUTransferBufferCreateInfo transfer{};transfer.usage=SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;transfer.size=width*height*4;
-            s.download=SDL_CreateGPUTransferBuffer(s.device,&transfer);require(s.download,"Create TAS readback");
+            s.download = SDL_CreateGPUTransferBuffer(s.device, &transfer);
+            if (!s.download) {
+                SDL_ReleaseGPUTexture(s.device, embedded);
+                require(false, "Create TAS readback");
+            }
+            s.embedded = embedded;
         }
         swapchain=s.embedded;
     }
@@ -311,7 +317,12 @@ bool Renderer::present(const std::vector<Pass>& passes,uint64_t frame_number) {
     }
     if(tas::embedded() && tas::fast_seeking()) {
         auto* fence=SDL_SubmitGPUCommandBufferAndAcquireFence(command.value);command.value=nullptr;require(fence,"Submit fast TAS frame");
-        s.fast_fences.push_back(fence);
+        try {
+            s.fast_fences.push_back(fence);
+        } catch (...) {
+            SDL_ReleaseGPUFence(s.device, fence);
+            throw;
+        }
         // Bound outstanding GPU work without imposing a frame-rate delay.
         if(s.fast_fences.size()>=3) {
             auto* oldest=s.fast_fences.front();
@@ -340,7 +351,11 @@ void Renderer::capture_preview(uint64_t frame_number) {
     for(auto* pending:s.fast_fences)SDL_ReleaseGPUFence(s.device,pending);
     s.fast_fences.clear();
     void* pixels=SDL_MapGPUTransferBuffer(s.device,s.download,false);require(pixels,"Map TAS frame");
-    tas::image(frame_number,640,480,pixels);SDL_UnmapGPUTransferBuffer(s.device,s.download);
+    struct Unmap {
+        State& state;
+        ~Unmap() { SDL_UnmapGPUTransferBuffer(state.device, state.download); }
+    } unmap{s};
+    tas::image(frame_number, 640, 480, pixels);
 }
 void Renderer::poll_tas() {
     auto& s=*state_;s.owner();
