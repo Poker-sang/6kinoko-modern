@@ -3,10 +3,10 @@
 Modern is a source-based project. Diagnose and fix engine/content behavior from
 C++ and Squirrel source and existing resource contracts. Do not invoke native
 reverse-engineering skills, IDA or x32dbg/x64dbg for modern work.
-Keep the three original DAT archives beside the executable.
+Keep the three original DAT archives beside the executable for delivery.
 
 不要直接读取git更改，内容太多，有必要时截取少量读取或定向读取。
-每次有大量或重要修改告一段落后提交备份；按后续用户更新，所有构建产物和日志均保留。
+每次有大量或重要修改告一段落后提交备份。
 C:\WorkSpace下的其他项目是以前的失败尝试，参考意义不大。
 
 我随时可能给你提供一些6kinoko运行的主观线索，你可以作为参考去寻找bug，但不要为了迎合我的提示故意去写某些原版不存在的逻辑，而是恢复原版加载逻辑，让其自然而然呈现原版的行为。遇到的函数有必要（迁移后可读性更好，更好维护的话）可以继续迁移到c++
@@ -20,11 +20,22 @@ C:\WorkSpace下的其他项目是以前的失败尝试，参考意义不大。
 - 不要在仓库根目录新建构建树；需要新变体时放入 `build-runs\<build-tree>\`。
 - 以下命令中的 `<...>` 都替换为本次实际名称或路径，不代表固定目录名。
 
-当前标准入口（先提交源码，每次使用新的构建名称）：
+### 本地增量构建
+
+先提交源码。以下规则取代 README 和旧交接中要求每次新建目录、保留全部本地产物的约定。
+
+- 同一工具链、架构和配置复用一对固定目录，例如 `build-runs\agent-win32-release` 和 `runtime-builds\agent-win32-release`。不同线程不得并发写入同一目录。
+- 首次配置时按下文设置 CMake 参数，将 `KINOKO_RUNTIME_DIR` 指向对应的运行目录。之后用 `cmake --build <构建目录> --config Release` 增量编译。
+- 不按步骤、提交或日期另存构建树、EXE、DAT 或日志。记录提交号、配置和验证结论，失败时只摘录排错所需的信息。
+- 只保留最新需要交付的版本和用户指定的版本。隔离验证结束后只清理本次自己创建的临时副本，不动历史目录、用户存档或其他线程的文件。
+
+### 交付可运行版本
+
+仅在需要交付时使用以下 Win32 脚本或 x64 的 `tools/build_x64_probe.ps1`。这些脚本拒绝覆盖已有目录，因此交付时才需要新名称。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_staged.ps1 `
-  -Name <本批唯一名称> -SourceDir <原版资源目录> `
+  -Name <交付名称> -SourceDir <原版资源目录> `
   -Generator "Visual Studio 17 2022"
 ```
 
@@ -32,7 +43,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_staged.ps1 `
 当前宿主使用 C++17；不得沿用旧 C 变体的 `/TC` 强制编译标志。
 需要手工配置时，以顶层 `CMakeLists.txt` 为准，明确设置
 `KINOKO_REFERENCE_DIR`、`KINOKO_RUNTIME_DIR` 和 `KINOKO_RETDEC_DISABLE_TRACE=ON`。
-构建目录与运行目录均须独立且不能覆盖旧产物。CTest 的执行由用户负责。
+构建目录与运行目录分开。CTest 的执行由用户负责。
 
 顶层 CMake 可选诊断/实验开关：
 
@@ -44,7 +55,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_staged.ps1 `
 当前默认链接仓库内 `third_party\squirrel-2.2.2` 的源码 VM；
 `KINOKO_ENABLE_SQUIRREL_CPP_VM` 已不是顶层选项，不再用于选择运行模式。
 
-生成 EXE 后必须把原版的三个 DAT 复制到 EXE 同目录：
+手工交付可运行版本时，必须把原版的三个 DAT 复制到 EXE 同目录。日常编译无需重复复制。
 
 ```powershell
 $Executable = "runtime-builds\<run-dir>\<executable>.exe"
@@ -84,14 +95,12 @@ EXE。不得把参考目录作为 `WorkingDirectory`，也不得依赖 `-SourceD
   确认 DAT 仍从 EXE 自身目录加载、窗口响应且第二阶段画面存在。
 - 每次游戏运行验证限于：进入第一关、尝试跳跃、看到怪物后退出。达到这三个
   条件就结束本次验证，不继续延长游玩或重复排查迁移前已有的崩溃。
-- 每批测试前先提交当时代码，并记录测试产物对应的 commit。新的测试批次使用
-  独立的构建和运行目录，不覆盖旧 EXE、日志、截图或其他构建产物。
-- 所有测试产物均保留，不删除旧版本或清理构建目录，便于用户协助回查问题。
+- 每批测试前先提交当时代码，并记录测试结果对应的 commit。
 
 ## 用户更新：测试交接（2026-09-20）
 
 - 用户明确要求后续测试由其执行；继续修改、构建和提交，不再自行运行游戏或本地自动测试。
-- 新的无日志版构建成功后复制并校验三个 DAT，告知版本和 EXE 路径即可，不要求用户立即测试。
+- 交付无日志版时复制并校验三个 DAT，告知版本和 EXE 路径即可，不要求用户立即测试。
 - 保留新增回归测试源码供后续使用，但区分“已编译”和“已执行通过”。
 - r59、r60、r66 已由用户确认正常；不得将用户验证记成代理亲自完成的冒烟测试。
 
@@ -104,7 +113,7 @@ EXE。不得把参考目录作为 `WorkingDirectory`，也不得依赖 `-SourceD
 
 ## 用户更新：每批推送（2026-09-22）
 
-- 历史批次基于 PR #9 分支推进；当前分支状态以最新交接为准。每个完整批次完成修改、提交、构建与 DAT 校验后，将源码及交接记录提交推送到对应 PR 分支，无需再次询问。
+- 历史批次基于 PR #9 分支推进；当前分支状态以最新交接为准。每个完整批次完成修改、提交和构建后，将源码及交接记录提交推送到对应 PR 分支，无需再次询问。交付可运行版本时还需校验 DAT。
 - 推送不代表合并 PR；不把本地构建成功记作游戏运行或测试执行通过。
 
 ## 当前合并状态（PR #13 收尾）
@@ -116,7 +125,7 @@ EXE。不得把参考目录作为 `WorkingDirectory`，也不得依赖 `-SourceD
 
 ## 用户更新：工作流修复（2026-09-26）
 
-- 本批允许代理在本地执行自动测试以修复工作流；游戏游玩仍由用户验证。提交后使用独立目录，保留所有测试日志与产物。
+- 本批允许代理在本地执行自动测试以修复工作流，游戏游玩仍由用户验证。
 - 主 README 位于 .github/README.md，以英文为主；.github/README.zh-CN.md 保持相同章节、事实和命令。
 
 
@@ -127,7 +136,7 @@ Poker-sang/6kinoko-modern, never to rebuild. Modernization deliberately replaces
 platform implementations and compatible dependencies; preserve gameplay/data contracts.
 SDL portable modules build with KINOKO_PLATFORM_ONLY=ON. The complete game builds for Windows x86 and experimental Windows x64.
 The x64 runtime is unvalidated; remaining Windows services still limit other platforms.
-Keep all artifacts, commit before builds, stage three DAT beside the EXE.
+Commit before builds. Stage three DAT beside the EXE for delivery.
 Do not run the game or local tests; compile contracts and label unexecuted results.
 See docs/modern-platform/README.md and dependencies.json.
 
@@ -152,7 +161,7 @@ Prefer SDL3 or the standard C++ library for platform services. Check their APIs
 before introducing per-platform implementations. Keep OS-specific adapters only
 where a concrete compatibility requirement cannot be met by shared APIs, and
 document the reason. Continue committing each batch before builds and pushing
-source plus delivery records to the modern repository; retain all artifacts.
+source plus delivery records to the modern repository.
 
 ## Full native build checkpoint (2026-09-29)
 
@@ -168,8 +177,8 @@ because most current UI uses image assets). Ordinary services remain SDL/C++.
 User confirmed modern-macos-render-02 works on Apple Silicon. Record this as
 user validation, not agent gameplay. User explicitly authorized configuring
 local WSL2 and running the Linux version there; this overrides the prior
-no-agent-execution policy for this WSL validation task. Preserve logs and use
-fresh runtime directories. Do not automatically reboot Windows. Current setup
+no-agent-execution policy for this WSL validation task.
+Do not automatically reboot Windows. Current setup
 was rebooted and Ubuntu imported successfully; see
 docs/modern-platform/wsl-validation-02.md for current state. Linux game startup
 and main-menu rendering were observed by the agent through WSLg, using CPU
@@ -184,8 +193,8 @@ User confirmed all three missing-effect symptoms fixed after the WSL run of
 validation. User accepted the full closeout plan: focused automated numeric,
 save/resource compatibility regressions, transfer-contract investigation,
 same-source packages and normal/diagnostic launchers. Focused non-gameplay
-contracts may run in CI and WSL; gameplay remains user-owned. Retain fixtures
-and logs. Do not touch docs/font-resource-investigation (unrelated local work).
+contracts may run in CI and WSL. Gameplay remains user-owned. Preserve test
+fixtures. Do not touch docs/font-resource-investigation (unrelated local work).
 
 ## User update: Windows validation focus (2026-09-29)
 
@@ -199,6 +208,6 @@ Keep previously completed cross-platform results as evidence, not new user valid
 Preserve ordinary gameplay and normal replay behavior when optimizing TAS seeking.
 Prefer gating seek-specific work behind fast_seeking(). User authorized background
 Windows replay benchmarks using isolated save/session directories. Compare real
-recording outputs and target images, retain all artifacts, and report measured
+recording outputs and target images and report measured
 benefit. Avoid large changes for small gains; prioritize measured bottlenecks and
 defer full VM snapshots unless separately requested.
