@@ -1,4 +1,12 @@
 #pragma once
+// Under MSVC /EHsc, allocating extern "C" helpers must opt in to
+// propagating an exception to their C++ owner.
+#ifdef __cplusplus
+#define KINOKO_MAY_THROW noexcept(false)
+#else
+#define KINOKO_MAY_THROW
+#endif
+
 #if !defined(_MSC_VER)
 # if defined(__i386__)
 #  define __fastcall __attribute__((fastcall))

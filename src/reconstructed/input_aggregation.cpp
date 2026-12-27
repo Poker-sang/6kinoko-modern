@@ -24,11 +24,11 @@ void merge_device(KinokoInputCluster& cluster,const KinokoInputDevice& device) {
         if (std::fabs(source.axes[axis])>std::fabs(output.axes[axis])) output.axes[axis]=source.axes[axis];
 }
 }
-extern "C" void kinoko_input_cluster_construct(KinokoInputCluster* cluster) {
+extern "C" void kinoko_input_cluster_construct(KinokoInputCluster* cluster) noexcept(false) {
     cluster->devices=new KinokoInputClusterStorage;
 }
 extern "C" void kinoko_input_cluster_clear(KinokoInputCluster* cluster) { cluster->devices->devices.clear(); }
-extern "C" void kinoko_input_cluster_append(KinokoInputCluster* cluster,KinokoInputDevice* device) {
+extern "C" void kinoko_input_cluster_append(KinokoInputCluster* cluster, KinokoInputDevice* device) noexcept(false) {
     cluster->devices->devices.push_back(device);
 }
 extern "C" void kinoko_input_cluster_assign(KinokoInputCluster* destination,const KinokoInputCluster* source) {

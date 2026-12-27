@@ -1,4 +1,5 @@
 #pragma once
+#include "kinoko/compiler_compat.h"
 #include <stdint.h>
 #include <stddef.h>
 typedef struct KinokoInputKeyStorage KinokoInputKeyStorage;
@@ -12,10 +13,10 @@ typedef struct KinokoKeyTracker {
 #ifdef __cplusplus
 extern "C" {
 #endif
-void kinoko_input_keys_construct(KinokoKeyTracker *tracker);
+void kinoko_input_keys_construct(KinokoKeyTracker *tracker) KINOKO_MAY_THROW;
 void kinoko_input_keys_destroy(KinokoKeyTracker *tracker);
 void kinoko_input_keys_clear(KinokoKeyTracker *tracker);
-void kinoko_input_keys_add(KinokoKeyTracker *tracker, uint8_t scan);
+void kinoko_input_keys_add(KinokoKeyTracker *tracker, uint8_t scan) KINOKO_MAY_THROW;
 void kinoko_input_keys_assign(KinokoKeyTracker *destination, const KinokoKeyTracker *source);
 uint32_t kinoko_input_keys_size(const KinokoKeyTracker *tracker);
 uint8_t kinoko_input_keys_at(const KinokoKeyTracker *tracker, uint32_t index);

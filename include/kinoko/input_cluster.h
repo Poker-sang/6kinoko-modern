@@ -13,9 +13,9 @@ typedef struct KinokoInputCluster {
 extern "C" {
 #endif
 extern const KinokoInputDeviceMethods kinoko_input_cluster_methods;
-void kinoko_input_cluster_construct(KinokoInputCluster *cluster);
+void kinoko_input_cluster_construct(KinokoInputCluster *cluster) KINOKO_MAY_THROW;
 void kinoko_input_cluster_clear(KinokoInputCluster *cluster);
-void kinoko_input_cluster_append(KinokoInputCluster *cluster, KinokoInputDevice *device);
+void kinoko_input_cluster_append(KinokoInputCluster *cluster, KinokoInputDevice *device) KINOKO_MAY_THROW;
 void kinoko_input_cluster_assign(KinokoInputCluster *destination, const KinokoInputCluster *source);
 uint32_t kinoko_input_cluster_size(const KinokoInputCluster *cluster);
 KinokoInputDevice *kinoko_input_cluster_at(const KinokoInputCluster *cluster, uint32_t index);

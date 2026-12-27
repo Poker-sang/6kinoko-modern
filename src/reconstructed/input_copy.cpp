@@ -26,9 +26,13 @@ extern "C" KinokoInputDevice* __fastcall kinoko_input_device_delete(KinokoInputD
 extern "C" const KinokoInputDeviceMethods kinoko_input_device_methods{
     kinoko_input_device_delete,
     kinoko_input_device_update};
-extern "C" void kinoko_input_devices_construct(KinokoInputManager* manager) { manager->devices=new KinokoInputDeviceStorage; }
+extern "C" void kinoko_input_devices_construct(KinokoInputManager* manager) noexcept(false) {
+    manager->devices = new KinokoInputDeviceStorage;
+}
 extern "C" void kinoko_input_devices_destroy(KinokoInputManager* manager) { delete manager->devices;manager->devices=nullptr; }
-extern "C" void kinoko_input_devices_resize(KinokoInputManager* manager,uint32_t count) { manager->devices->devices.resize(count); }
+extern "C" void kinoko_input_devices_resize(KinokoInputManager* manager, uint32_t count) noexcept(false) {
+    manager->devices->devices.resize(count);
+}
 extern "C" void kinoko_input_devices_assign(KinokoInputManager* destination,const KinokoInputManager* source) {
     if (destination!=source) destination->devices->devices=source->devices->devices;
 }

@@ -7,7 +7,7 @@ extern "C" unsigned char kinoko_keyboard_state[256];
 namespace {
 bool down(uint8_t scan) { return (kinoko_keyboard_state[scan]&0x80)!=0; }
 }
-extern "C" void kinoko_input_keys_construct(KinokoKeyTracker* tracker) {
+extern "C" void kinoko_input_keys_construct(KinokoKeyTracker* tracker) noexcept(false) {
     tracker->keys=new KinokoInputKeyStorage;
     kinoko_input_keys_clear(tracker);
 }
@@ -19,7 +19,7 @@ extern "C" void kinoko_input_keys_clear(KinokoKeyTracker* tracker) {
     tracker->keys->scans.clear();
     tracker->shift=tracker->alt=tracker->control=0;
 }
-extern "C" void kinoko_input_keys_add(KinokoKeyTracker* tracker,uint8_t scan) {
+extern "C" void kinoko_input_keys_add(KinokoKeyTracker* tracker, uint8_t scan) noexcept(false) {
     auto& keys=tracker->keys->scans;
     if (std::find(keys.begin(),keys.end(),scan)==keys.end()) keys.push_back(scan);
 }
