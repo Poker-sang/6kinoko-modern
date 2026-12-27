@@ -129,21 +129,7 @@ bool initialize(const Configuration& configuration) {
     if (!configuration.show_cursor) SDL_HideCursor();
     state.scene_load_failed.store(false);
     state.running.store(true);
-    if (configuration.graphics) {
-        if (!kinoko_graphics_create(configuration.width, configuration.height)) return false;
-        state.graphics_initialized = true;
-        if (!kinoko_renderer_initialize()) return false;
-        state.renderer_initialized = true;
-    }
-    if (!initialize_input_audio(configuration)) return false;
-    state.statistics_time = kinoko_clock_milliseconds();
-    if (configuration.manager && !configuration.manager->methods->initialize(configuration.manager, nullptr))
-        return false;
-    if (configuration.transition) configuration.transition->methods->initialize(configuration.transition, nullptr);
-    state.requested_scene = configuration.initial_scene;
-    state.current_scene = -1;
-    state.pending_scene = create_scene(configuration.manager, configuration.initial_scene);
-    if (configuration.manager && !state.pending_scene) return false;
+    if (!initialize_components()) return false;
     // Publish wake events before starting workers: shutdown must never signal a
     // null slot while its worker is just about to create and wait on that event.
     state.retire_event.reset(make_event());
@@ -237,7 +223,37 @@ bool initialize_input_audio(const Configuration& configuration) {
         if (!static_cast<uint8_t>(kinoko_input_open_controllers())) return false;
         kinoko_input_open_mouse();
     }
-    return !configuration.audio || static_cast<uint8_t>(kinoko_audio_initialize_device()) != 0;
+    if (configuration.audio) {
+        state.audio_initialized = static_cast<uint8_t>(kinoko_audio_initialize_device()) != 0;
+        if (!state.audio_initialized) return false;
+    }
+    return true;
+}
+
+bool initialize_components() {
+    const auto& configuration = state.config;
+    if (configuration.graphics) {
+        if (!kinoko_graphics_create(configuration.width, configuration.height)) return false;
+        state.graphics_initialized = true;
+        if (!kinoko_renderer_initialize()) return false;
+        state.renderer_initialized = true;
+    }
+    if (!initialize_input_audio(configuration)) return false;
+    state.statistics_time = kinoko_clock_milliseconds();
+    // A callback may acquire resources before reporting failure. Allocation
+    // alone, however, does not give the manager any script state to tear down.
+    if (auto* manager = configuration.manager) {
+        state.manager_started = true;
+        if (!manager->methods->initialize(manager, nullptr)) return false;
+    }
+    if (auto* transition = configuration.transition) {
+        state.transition_started = true;
+        transition->methods->initialize(transition, nullptr);
+    }
+    state.requested_scene = configuration.initial_scene;
+    state.current_scene = -1;
+    state.pending_scene = create_scene(configuration.manager, configuration.initial_scene);
+    return !configuration.manager || state.pending_scene;
 }
 
 void update_frame() {
@@ -305,12 +321,21 @@ extern "C" void kinoko_application_shutdown() {
         state.pending_scene = nullptr;
     }
     if (auto* manager = state.config.manager) {
-        manager->methods->shutdown(manager, nullptr); std::free(manager); state.config.manager = nullptr;
+        if (state.manager_started) manager->methods->shutdown(manager, nullptr);
+        state.manager_started = false;
+        std::free(manager);
+        state.config.manager = nullptr;
     }
     if (auto* transition = state.config.transition) {
-        transition->methods->shutdown(transition, nullptr); std::free(transition); state.config.transition = nullptr;
+        if (state.transition_started) transition->methods->shutdown(transition, nullptr);
+        state.transition_started = false;
+        std::free(transition);
+        state.config.transition = nullptr;
     }
-    kinoko_audio_shutdown_device();
+    if (state.audio_initialized) {
+        kinoko_audio_shutdown_device();
+        state.audio_initialized = false;
+    }
     if (state.input_initialized) { kinoko_input_shutdown(); state.input_initialized = false; }
     if (state.renderer_initialized) {
         kinoko_renderer_before_reset(&kinoko_renderer);

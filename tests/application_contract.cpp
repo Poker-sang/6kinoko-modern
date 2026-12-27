@@ -4,6 +4,7 @@ bool kinoko_replay_finish(bool game_started){return game_started;}
 #include "kinoko/game_runtime.h"
 #include "kinoko/input_service.h"
 #include "kinoko/timer_events.h"
+#include "kinoko/application.h"
 #include "kinoko/application_runtime.hpp"
 #include "kinoko/renderer.h"
 #include "kinoko/scene_queue.h"
@@ -12,6 +13,7 @@ bool kinoko_replay_finish(bool game_started){return game_started;}
 #include "allocation_failure.hpp"
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <new>
 #include <utility>
 #include <vector>
@@ -19,7 +21,14 @@ bool kinoko_replay_finish(bool game_started){return game_started;}
 namespace {
 std::vector<int> device_calls;
 int input_result=1, keyboard_result=1, controllers_result=1, mouse_result=1, audio_result=1;
+int graphics_result=0, renderer_result=0, manager_result=0;
+enum Step {
+    start_manager, start_transition, stop_manager, stop_transition,
+    stop_audio, stop_input, reset_renderer, release_graphics
+};
+std::vector<Step> lifecycle;
 }
+namespace kinoko::graphics { void stop() {} }
 extern "C" {
 KinokoRenderer kinoko_renderer{};
 KinokoCriticalSection kinoko_graphics_lock{};
@@ -35,18 +44,18 @@ const char* kinoko_application_title() { return "fixture"; }
 const char* kinoko_application_error() { return "fixture"; }
 void kinoko_seed_random(uint32_t) {}
 int32_t kinoko_audio_initialize_device() { device_calls.push_back(5); return audio_result; }
-int32_t kinoko_audio_shutdown_device() { return 0; }
-int32_t kinoko_graphics_create(int32_t, int32_t) { return 0; }
-int32_t kinoko_graphics_release() { return 0; }
+int32_t kinoko_audio_shutdown_device() { lifecycle.push_back(stop_audio); return 0; }
+int32_t kinoko_graphics_create(int32_t, int32_t) { return graphics_result; }
+int32_t kinoko_graphics_release() { lifecycle.push_back(release_graphics); return 0; }
 int32_t kinoko_graphics_toggle_window() { return 0; }
 kinoko::graphics::Result kinoko_graphics_poll() { return kinoko::graphics::ok; }
 int32_t kinoko_graphics_present() { return 0; }
-int32_t kinoko_renderer_initialize() { return 0; }
-int32_t kinoko_renderer_before_reset(KinokoRenderer*) { return 0; }
+int32_t kinoko_renderer_initialize() { return renderer_result; }
+int32_t kinoko_renderer_before_reset(KinokoRenderer*) { lifecycle.push_back(reset_renderer); return 0; }
 void kinoko_remove_device_listener(KinokoDeviceListener*) {}
 unsigned long kinoko_run_game_math(unsigned long (__stdcall *)(void*), void*) noexcept(false) { return 0; }
 int32_t kinoko_input_initialize() { device_calls.push_back(1); return input_result; }
-int32_t kinoko_input_shutdown() { return 0; }
+int32_t kinoko_input_shutdown() { lifecycle.push_back(stop_input); return 0; }
 int32_t kinoko_input_open_keyboard() { device_calls.push_back(2); return keyboard_result; }
 int32_t kinoko_input_open_controllers() { device_calls.push_back(3); return controllers_result; }
 int32_t kinoko_input_open_mouse() { device_calls.push_back(4); return mouse_result; }
@@ -61,6 +70,10 @@ std::vector<int> calls;
 int32_t next_scene = 7;
 bool drain_on_destroy = false;
 bool throw_on_load = false;
+int32_t __fastcall manager_initialize(Manager*, void*) { lifecycle.push_back(start_manager); return manager_result; }
+int32_t __fastcall manager_shutdown(Manager*, void*) { lifecycle.push_back(stop_manager); return 0; }
+int32_t __fastcall transition_initialize(Transition*, void*) { lifecycle.push_back(start_transition); return 1; }
+int32_t __fastcall transition_shutdown(Transition*, void*) { lifecycle.push_back(stop_transition); return 0; }
 Scene* __fastcall failed_scene(Manager*, void*, int32_t) {
     if (throw_on_load) throw std::bad_alloc();
     return nullptr;
@@ -87,27 +100,72 @@ int main() {
     for (int failure=1; failure<=5; ++failure) {
         input_result=keyboard_result=controllers_result=mouse_result=audio_result=1;
         int* results[]={&input_result,&keyboard_result,&controllers_result,&mouse_result,&audio_result};
-        *results[failure-1]=0; device_calls.clear(); state.input_initialized=false;
+        *results[failure-1]=0; device_calls.clear();
         CHECK(initialize_input_audio(devices)==(failure==4));
         const int last=failure==4 ? 5 : failure;
         std::vector<int> expected;
         for(int i=1;i<=last;++i) expected.push_back(i);
         CHECK(device_calls==expected && state.input_initialized==(failure!=1));
+        CHECK(state.audio_initialized == (failure == 4));
+        kinoko_application_shutdown();
+        CHECK(!state.input_initialized && !state.audio_initialized);
     }
-    input_result=0x100; device_calls.clear(); state.input_initialized=false;
+    input_result=0x100; device_calls.clear();
     CHECK(!initialize_input_audio(devices) && device_calls==std::vector<int>{1});
     devices.input=devices.audio=0; device_calls.clear();
     CHECK(initialize_input_audio(devices) && device_calls.empty());
+    lifecycle.clear();
+    kinoko_application_shutdown();
+    CHECK(lifecycle.empty());
     devices.audio=1; audio_result=1;
     CHECK(initialize_input_audio(devices) && device_calls==std::vector<int>{5});
-    state.input_initialized=false;
+    kinoko_application_shutdown();
+    CHECK(lifecycle == std::vector<Step>{stop_audio});
     ManagerMethods manager_methods{};
+    manager_methods.initialize = manager_initialize;
+    manager_methods.shutdown = manager_shutdown;
     manager_methods.update = manager_update;
     manager_methods.draw = manager_draw;
     manager_methods.create_scene = failed_scene;
     TransitionMethods transition_methods{};
+    transition_methods.initialize = transition_initialize;
+    transition_methods.shutdown = transition_shutdown;
     transition_methods.update = transition_update;
     transition_methods.draw = transition_draw;
+    // Both callback objects are owned before device startup. Stop only the
+    // callbacks entered, even if initialization or first scene creation fails.
+    auto failed_startup = [&](const std::vector<Step>& expected) {
+        lifecycle.clear();
+        state.config = {};
+        state.config.manager = static_cast<Manager*>(std::malloc(sizeof(Manager)));
+        state.config.transition = static_cast<Transition*>(std::malloc(sizeof(Transition)));
+        CHECK(state.config.manager && state.config.transition);
+        state.config.manager->methods = &manager_methods;
+        state.config.transition->methods = &transition_methods;
+        CHECK(!initialize_components());
+        kinoko_application_shutdown();
+        CHECK(!state.config.manager && !state.config.transition);
+        CHECK(!state.manager_started && !state.transition_started);
+        CHECK(!state.input_initialized && !state.audio_initialized);
+        CHECK(!state.graphics_initialized && !state.renderer_initialized);
+        kinoko_application_shutdown();
+        CHECK(lifecycle == expected);
+        return 0;
+    };
+    CHECK(failed_startup({}) == 0);
+    graphics_result = 1;
+    CHECK(failed_startup({release_graphics}) == 0);
+    renderer_result = 1;
+    input_result = 0;
+    CHECK(failed_startup({reset_renderer, release_graphics}) == 0);
+    input_result = 1;
+    audio_result = 0x100;
+    CHECK(failed_startup({stop_input, reset_renderer, release_graphics}) == 0);
+    audio_result = 1;
+    CHECK(failed_startup({start_manager, stop_manager, stop_audio, stop_input, reset_renderer, release_graphics}) == 0);
+    manager_result = 1;
+    CHECK(failed_startup({start_manager, start_transition, stop_manager, stop_transition,
+                          stop_audio, stop_input, reset_renderer, release_graphics}) == 0);
     SceneMethods scene_methods{};
     scene_methods.update = scene_update;
     scene_methods.draw = scene_draw;

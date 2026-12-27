@@ -58,8 +58,9 @@ struct State {
     int32_t requested_scene = 0, current_scene = -1;
     std::atomic<uint32_t> frame_count{0}, draw_count{0}, present_count{0};
     uint32_t statistics_time = 0;
-    bool timer_period = false, input_initialized = false;
+    bool timer_period = false, input_initialized = false, audio_initialized = false;
     bool graphics_initialized = false, renderer_initialized = false;
+    bool manager_started = false, transition_started = false;
     bool constructed = false;
     State() = default;
     bool is_running() const noexcept { return running.load(); }
@@ -73,6 +74,7 @@ struct State {
 extern State state;
 void activate_pending_scene();
 bool initialize_input_audio(const Configuration& configuration);
+bool initialize_components();
 void update_frame();
 bool draw_frame();
 }
